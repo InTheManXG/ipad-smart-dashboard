@@ -4,7 +4,7 @@ import AppKit
     static let shared = WindowDockState()
     var openMainWindow: (() -> Void)?
     private var backgroundLaunch = false
-    private let closingWindows = NSHashTable<NSWindow>.weakObjects()
+    private var closeGeneration = 0
 
     private override init() {
         super.init()
@@ -27,6 +27,8 @@ import AppKit
     }
 
     func prepareToOpen() {
+        // 重新打开时作废旧的关闭检查，避免 SwiftUI 创建窗口前被切回后台。
+        closeGeneration += 1
         backgroundLaunch = false
         if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
     }
@@ -42,24 +44,26 @@ import AppKit
         window.identifier?.rawValue == "main" || window.title == "iPad 控制台"
     }
 
-    static func keepsDock(_ window: NSWindow, closing: NSWindow? = nil) -> Bool {
+    static func keepsDock(_ window: NSWindow) -> Bool {
         // 菜单栏弹层、工作表不单独占 Dock；最小化的窗口仍需要 Dock 来恢复。
-        window !== closing && !window.isSheet && window.styleMask.contains(.titled) && (window.isVisible || window.isMiniaturized)
+        !window.isSheet && window.styleMask.contains(.titled) && (window.isVisible || window.isMiniaturized)
     }
 
     @objc private func windowBecameKey(_ notification: Notification) {
         guard let window = notification.object as? NSWindow, Self.keepsDock(window) else { return }
-        if notification.name == NSWindow.didBecomeKeyNotification { closingWindows.remove(window) }
-        guard !closingWindows.contains(window) else { return }
         if backgroundLaunch && Self.isMainWindow(window) { window.orderOut(nil); return }
-        prepareToOpen()
+        if NSApp.activationPolicy() != .regular { prepareToOpen() }
     }
 
     @objc private func windowWillClose(_ notification: Notification) {
-        guard let window = notification.object as? NSWindow else { return }
-        closingWindows.add(window)
-        // willClose 时窗口仍可能报告可见，必须排除它再判断是否还存在其他窗口。
-        if !NSApp.windows.contains(where: { !closingWindows.contains($0) && Self.keepsDock($0, closing: window) }) {
+        guard let window = notification.object as? NSWindow,
+              !window.isSheet, window.styleMask.contains(.titled) else { return }
+        closeGeneration += 1
+        let generation = closeGeneration
+        // willClose 仍在关闭事务内；下一轮按真实状态统计，不留下依赖成为 key 才清除的关闭标记。
+        DispatchQueue.main.async { [weak self] in
+            guard self?.closeGeneration == generation,
+                  !NSApp.windows.contains(where: Self.keepsDock) else { return }
             if NSApp.activationPolicy() != .accessory { NSApp.setActivationPolicy(.accessory) }
         }
     }
