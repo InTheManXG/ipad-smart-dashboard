@@ -82,3 +82,14 @@ beta.3 的[完整持续检查](https://github.com/InTheManXG/ipad-smart-dashboar
 新增 16 项隔离检查，覆盖等待旧 job 完全移除、旧版更新期间自动接管、健康后台重复启动保持 PID、拒绝陈旧心跳，以及拒绝将旧进程退出前的最后心跳当成新进程就绪。测试全部通过，结束后隔离 job 和运行目录无残留。测试入口为 `bash mac_app/test-service-lifecycle.sh`，已接入原生回归；无 GUI launchd 域的 CI 会明确跳过这一项。
 
 此节记录本机进程生命周期测试，不代替其他 macOS 版本或实际 iPad 的升级验收。公网服务无须为此修复重新部署。
+
+## 0.3.23 QQ 音乐公网同步（2026-12-02）
+
+`https://ipad.iamxg.com` 已在原 1Panel 目录 `/opt/1panel/docker/compose/codex-ipad-dashboard` 完成同步。此次沿用既有 Python 中继和容器镜像，只修改 `app/server.py` 的 QQ 图片路由、`app/web/music.js` 的来源图标选择，并新增 `app/web/qq-music.png`；公网仍使用原有 `netease-music.png`，没有覆盖其品牌素材或迁移服务端实现。
+
+- 部署前校验原文件摘要，备份修改文件及 SQLite 配对数据库；备份位于同目录的 `backup-qq-music-20261202-151223`，数据库备份完整性检查通过。
+- 原容器重启后，回环及公网的配对模式接口均返回 200，音乐脚本和 QQ PNG 与部署内容逐字节一致，PNG 响应类型正确。
+- 公网匿名音乐请求仍返回 401，旧网易云图标、看板图标和首页均返回 200。
+- Compose、环境文件、配对和音乐业务源码、首页及样式未改变；容器 ID、镜像和其他运行容器保持不变，配对数据库完整性检查通过。
+
+QQ 歌词采集仍由 Mac App 提供，使用该功能需要将对应 Mac 更新到 0.3.23。本次确认了公网资源与服务健康，未代替另一台 Mac 与实际 iPad 的播放联动验收。
