@@ -258,7 +258,7 @@ final class NativeBackend {
     }
     func handle(_ request: HTTPMessage) -> (Int, String, Data) {
         func json(_ value: Any, _ code: Int = 200) -> (Int, String, Data) { (code, "application/json", (try? jsonData(value)) ?? Data("{}".utf8)) }
-        let files = ["/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"), "/relay.js": ("relay.js", "text/javascript"), "/music.js": ("music.js", "text/javascript"), "/console.js": ("console.js", "text/javascript"), "/style.css": ("style.css", "text/css"), "/manifest.json": ("manifest.json", "application/manifest+json"), "/icon.svg": ("icon.svg", "image/svg+xml"), "/app-icon.png": ("app-icon.png", "image/png"), "/music-note.svg": ("music-note.svg", "image/png")]
+        let files = ["/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"), "/relay.js": ("relay.js", "text/javascript"), "/music.js": ("music.js", "text/javascript"), "/console.js": ("console.js", "text/javascript"), "/style.css": ("style.css", "text/css"), "/manifest.json": ("manifest.json", "application/manifest+json"), "/icon.svg": ("icon.svg", "image/svg+xml"), "/app-icon.png": ("app-icon.png", "image/png"), "/music-note.svg": ("music-note.svg", "image/png"), "/qq-music.png": ("qq-music.png", "image/png")]
         if request.method == "GET", let file = files[request.path], let data = try? Data(contentsOf: NativePaths.resources.appendingPathComponent("web/" + file.0)) { return (200, file.1, data) }
         guard request.path.hasPrefix("/api/") else { return json([:], 404) }
         if request.method == "GET", request.path == "/api/mode" { return json(["mode": "pairing"]) }

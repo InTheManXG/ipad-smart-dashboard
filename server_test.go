@@ -334,6 +334,14 @@ func TestHTTPBodyAndStaticBoundaries(t *testing.T) {
 	if string(page.body) != "任务现场" || page.header.Get("Cache-Control") != "no-store" || page.header.Get("X-Content-Type-Options") != "nosniff" || !strings.Contains(page.header.Get("Content-Security-Policy"), "frame-ancestors 'none'") {
 		t.Fatalf("missing static content or security headers: %s %#v", page.body, page.header)
 	}
+	icon := []byte("\x89PNG\r\n\x1a\n")
+	if err := os.WriteFile(filepath.Join(f.root, "web", "qq-music.png"), icon, 0644); err != nil {
+		t.Fatal(err)
+	}
+	image := f.call("GET", "/qq-music.png", nil, nil, 200)
+	if !bytes.Equal(image.body, icon) || image.header.Get("Content-Type") != "image/png; charset=utf-8" {
+		t.Fatalf("QQ music icon route is invalid: %q %#v", image.body, image.header)
+	}
 	for _, path := range []string{"/.display-token", "/../../server.py", "/%2e%2e/server.go", "/subscriptions.js"} {
 		f.call("GET", path, nil, nil, 404)
 	}

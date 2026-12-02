@@ -73,6 +73,7 @@ var staticFiles = map[string][2]string{
 	"/manifest.json": {"manifest.json", "application/manifest+json"},
 	"/icon.svg":      {"icon.svg", "image/svg+xml"}, "/app-icon.png": {"app-icon.png", "image/png"},
 	"/music-note.svg": {"music-note.svg", "image/png"},
+	"/qq-music.png":   {"qq-music.png", "image/png"},
 }
 
 func reply(w http.ResponseWriter, status int, body []byte, kind string) {

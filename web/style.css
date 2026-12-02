@@ -140,7 +140,7 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
 .music-panel>.music-meta,.music-panel>.music-timeline,.music-panel>.lyric-lines{grid-column:3}
 .music-meta{grid-row:1}.music-timeline{grid-row:2}.lyric-lines{grid-row:3}
 .music-source{position:absolute;top:12px;left:16px;display:flex;align-items:center;gap:7px;color:var(--muted);font-size:11px;line-height:20px;white-space:nowrap;pointer-events:none}
-/* 使用本机网易云应用自带图标，保留原图透明边距和比例。 */
+/* 来源图标沿用原图比例，统一尺寸以免切换播放器时跳动。 */
 .music-source-logo{width:24px;height:24px;object-fit:contain;flex:none}.music-source-logo[hidden]{display:none}
 /* 上下各收进 32px，按压底色避开来源标识，图标仍保持垂直居中。 */
 .music-control{grid-row:1/4;align-self:stretch;margin-block:32px;width:100%;padding:0;border:0;border-radius:12px;color:#666871;display:flex;align-items:center;justify-content:center;touch-action:manipulation}

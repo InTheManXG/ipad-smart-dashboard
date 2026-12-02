@@ -105,8 +105,11 @@ function renderMusic() {
   const visible = !!musicSnapshot && (musicSnapshot.enabled === true || (musicSnapshot.enabled !== false && musicSnapshot.state !== 'offline'));
   applyMusicLayout(visible, musicSnapshot?.layout);
   const frame = lyricFrame(musicSnapshot, (performance.now() - musicReceived) / 1000);
-  // 其他播放器及断线状态不显示网易云品牌图标。
-  musicNode('music-source-logo').hidden = frame.source !== '网易云音乐';
+  // 仅按已知来源选本地图标，切换播放器和断线时不残留上一来源的标识。
+  const sourceLogo = musicNode('music-source-logo');
+  const iconPath = frame.source === 'QQ 音乐' ? './qq-music.png' : frame.source === '网易云音乐' ? './music-note.svg' : '';
+  if (iconPath && sourceLogo.getAttribute('src') !== iconPath) sourceLogo.setAttribute('src', iconPath);
+  sourceLogo.hidden = !iconPath;
   const values = {'music-title':frame.title, 'music-artist':frame.artist, 'music-source':frame.source || '音乐播放器',
     'music-elapsed':musicTime(frame.position), 'music-duration':musicTime(frame.duration)};
   for (const [id, value] of Object.entries(values)) {
