@@ -83,7 +83,7 @@ func neteaseSongID(_ track: JSONObject, databaseURL: URL = FileManager.default.h
     }
     return nil
 }
-func findLyrics(_ track: JSONObject) throws -> [JSONObject] {
+func findNeteaseLyrics(_ track: JSONObject) throws -> [JSONObject] {
     let title = normalizeSong(track["title"] as? String ?? ""), artist = normalizeSong(track["artist"] as? String ?? "")
     let album = normalizeSong(track["album"] as? String ?? ""), duration = number(track["duration"]) ?? 0
     var songID = neteaseSongID(track)
@@ -105,6 +105,95 @@ func findLyrics(_ track: JSONObject) throws -> [JSONObject] {
     guard let id = songID else { return [] }
     let data = try lyricFetch("song/lyric", ["id": String(id), "lv": "-1", "kv": "-1", "tv": "-1", "rv": "-1"])
     return parseLyricResponse(data)
+}
+
+private func qqMusicFetch(_ url: URL) throws -> JSONObject {
+    guard let result = try HTTPFetch.request(url, timeout: 6) as? JSONObject,
+          number(result["code"]) == 0 else { throw ControlError("QQ 音乐歌词服务暂不可用") }
+    return result
+}
+
+func parseQQLyricResponse(_ response: JSONObject) throws -> [JSONObject] {
+    // 显式请求普通 LRC；不能把加密或逐字歌词当作普通文本解析。
+    guard number(response["qrc"]) == 0, number(response["crypt"]) == 0 else {
+        throw ControlError("QQ 音乐返回了不支持的歌词格式")
+    }
+    var translated = JSONObject()
+    for (field, target) in [("lyric", "lrc"), ("trans", "tlyric"), ("roma", "romalrc")] {
+        guard let encoded = response[field] as? String, !encoded.isEmpty else { continue }
+        guard let data = Data(base64Encoded: encoded), let text = String(data: data, encoding: .utf8) else {
+            throw ControlError("QQ 音乐歌词编码无效")
+        }
+        // QQ 用 // 表示没有翻译或注音，不能把占位符展示给用户。
+        let lines = text.components(separatedBy: .newlines).filter {
+            field == "lyric" || trimmed($0.replacingOccurrences(of: #"\[[^\]]*\]"#, with: "", options: .regularExpression)) != "//"
+        }
+        translated[target] = ["lyric": lines.joined(separator: "\n")]
+    }
+    return parseLyricResponse(translated)
+}
+
+func findQQLyrics(_ track: JSONObject, fetch: (URL) throws -> JSONObject = qqMusicFetch) throws -> [JSONObject] {
+    let rawTitle = trimmed(track["title"] as? String ?? ""), rawArtist = trimmed(track["artist"] as? String ?? "")
+    let title = normalizeSong(rawTitle), artist = normalizeSong(rawArtist), album = normalizeSong(track["album"] as? String ?? "")
+    guard !title.isEmpty, !artist.isEmpty, let duration = number(track["duration"]), duration > 0 else { return [] }
+    // 联想搜索不识别括号中的版本；只放宽检索词，详情仍严格核对完整标题和时长。
+    let stem = trimmed(rawTitle.replacingOccurrences(of: #"\s*[（(][^）)]*[）)]"#, with: "", options: .regularExpression))
+    let queryTitle = stem.isEmpty ? rawTitle : stem
+    var mids = [String]()
+    for query in [queryTitle + " " + rawArtist, queryTitle] {
+        var url = URLComponents(string: "https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg")!
+        url.queryItems = [URLQueryItem(name: "key", value: query), URLQueryItem(name: "format", value: "json")]
+        let result = try fetch(url.url!)
+        guard let songs = (result["data"] as? JSONObject)?["song"] as? JSONObject else { continue }
+        for song in (songs["itemlist"] as? [JSONObject] ?? []).prefix(4) {
+            guard let mid = song["mid"] as? String, mid.range(of: #"^[A-Za-z0-9]{1,64}$"#, options: .regularExpression) != nil,
+                  !mids.contains(mid) else { continue }
+            mids.append(mid)
+        }
+    }
+    guard !mids.isEmpty else { return [] }
+    func musicURL(_ request: JSONObject) throws -> URL {
+        var url = URLComponents(string: "https://u.y.qq.com/cgi-bin/musicu.fcg")!
+        url.queryItems = [URLQueryItem(name: "data", value: String(decoding: try jsonData(request), as: UTF8.self))]
+        return url.url!
+    }
+    var request: JSONObject = ["comm": ["ct": 24, "cv": 0]]
+    for (index, mid) in mids.enumerated() {
+        request["song\(index)"] = ["module": "music.pf_song_detail_svr", "method": "get_song_detail_yqq", "param": ["song_mid": mid]]
+    }
+    let details = try fetch(musicURL(request))
+    var candidates = [(albumDiffers: Bool, delta: Double, id: Int, duration: Int)]()
+    for (index, mid) in mids.enumerated() {
+        guard let result = details["song\(index)"] as? JSONObject, number(result["code"]) == 0,
+              let song = (result["data"] as? JSONObject)?["track_info"] as? JSONObject,
+              song["mid"] as? String == mid, number(song["id"]) != nil, let id = song["id"] as? Int, id > 0,
+              normalizeSong(song["title"] as? String ?? song["name"] as? String ?? "") == title,
+              let seconds = number(song["interval"]), seconds > 0, seconds <= 86400, abs(seconds - duration) <= 4 else { continue }
+        let singers = song["singer"] as? [JSONObject] ?? []
+        let names = singers.map { normalizeSong($0["name"] as? String ?? "") }
+        let displayNames = singers.map { normalizeSong($0["title"] as? String ?? $0["name"] as? String ?? "") }
+        guard names.contains(artist) || names.joined() == artist || displayNames.contains(artist) || displayNames.joined() == artist else { continue }
+        let recordAlbum = song["album"] as? JSONObject ?? [:]
+        candidates.append((normalizeSong(recordAlbum["name"] as? String ?? recordAlbum["title"] as? String ?? "") != album,
+                           abs(seconds - duration), id, Int(seconds)))
+    }
+    guard let match = candidates.sorted(by: {
+        $0.albumDiffers != $1.albumDiffers ? !$0.albumDiffers : ($0.delta != $1.delta ? $0.delta < $1.delta : $0.id < $1.id)
+    }).first else { return [] }
+    let lyrics = try fetch(musicURL(["comm": ["ct": 24, "cv": 0], "lyric": ["module": "music.musichallSong.PlayLyricInfo",
+        "method": "GetPlayLyricInfo", "param": ["songID": match.id, "songType": 0, "crypt": 0, "qrc": 0, "trans": 1, "roma": 1, "interval": match.duration]]]))
+    guard let result = lyrics["lyric"] as? JSONObject, number(result["code"]) == 0,
+          let data = result["data"] as? JSONObject, number(data["songID"]) == Double(match.id) else {
+        throw ControlError("QQ 音乐歌词响应无效")
+    }
+    return try parseQQLyricResponse(data)
+}
+
+func findLyrics(_ track: JSONObject) throws -> [JSONObject] {
+    // QQ 曲库与网易云不同，先按原平台匹配；未找到或平台暂不可用时保留原有检索。
+    if track["source"] as? String == "QQ 音乐", let lines = try? findQQLyrics(track), !lines.isEmpty { return lines }
+    return try findNeteaseLyrics(track)
 }
 
 func media(_ arguments: [String]) throws -> Data {

@@ -135,6 +135,126 @@ import Darwin
             try check(parseLyricResponse(["tlyric": ["lyric": translated], "romalrc": ["lyric": phonetic]]).isEmpty, "没有原文时不单独拼接翻译和注音")
             try check(try jsonData(parseLyricResponse(["lrc": ["lyric": original]])) == jsonData(plain), "没有辅助歌词时保持原解析结果")
         }
+        do {
+            func encoded(_ text: String) -> String { Data(text.utf8).base64EncodedString() }
+            let qqLyrics: JSONObject = ["qrc": 0, "crypt": 0,
+                "lyric": encoded("[offset:500]\n[00:01.500]First line\n[00:03.500]Second line"),
+                "trans": encoded("[offset:500]\n[00:01.500]第一句\n[00:03.500]//"),
+                "roma": encoded("[offset:500]\n[00:01.500]//\n[00:03.500]second pronunciation")]
+            let parsed = try parseQQLyricResponse(qqLyrics)
+            try check(parsed.count == 2 && number(parsed[0]["time"]) == 1 && number(parsed[1]["time"]) == 3,
+                      "QQ 歌词解码并保留时间轴与偏移")
+            try check(parsed[0]["translation"] as? String == "第一句" && parsed[1]["phonetic"] as? String == "second pronunciation",
+                      "QQ 翻译和注音复用按时间对齐规则")
+            try check(parsed[0]["phonetic"] == nil && parsed[1]["translation"] == nil,
+                      "QQ 的双斜杠占位不显示为翻译或注音")
+            try check(try parseQQLyricResponse(["qrc": 0, "crypt": 0, "trans": encoded("[00:01.00]仅翻译")]).isEmpty,
+                      "QQ 没有原文时不单独显示翻译")
+            for field in ["qrc", "crypt"] {
+                for invalid in [1, true, "0", NSNull()] as [Any] {
+                    var response = qqLyrics; response[field] = invalid
+                    try rejects("拒绝 QQ 非普通未加密格式：" + field) { _ = try parseQQLyricResponse(response) }
+                }
+                var missing = qqLyrics; missing.removeValue(forKey: field)
+                try rejects("拒绝 QQ 缺少格式字段：" + field) { _ = try parseQQLyricResponse(missing) }
+            }
+            for field in ["lyric", "trans", "roma"] {
+                var response = qqLyrics; response[field] = "not base64!"
+                try rejects("拒绝 QQ 损坏的 Base64：" + field) { _ = try parseQQLyricResponse(response) }
+                response[field] = Data([0xff, 0xfe]).base64EncodedString()
+                try rejects("拒绝 QQ 非 UTF-8 歌词：" + field) { _ = try parseQQLyricResponse(response) }
+            }
+
+            let qqTrack: JSONObject = ["source": "QQ 音乐", "title": "Example Song (Live 2024)",
+                                      "artist": "Example Artist", "album": "Example Album", "duration": 100]
+            func qqSong(_ mid: String, _ id: Int) -> JSONObject {
+                ["mid": mid, "id": id, "title": "Example Song (Live 2024)", "name": "Example Song",
+                 "interval": 100, "singer": [["name": "Example Artist", "title": "Example Artist（示例）"]],
+                 "album": ["name": "Example Album"]]
+            }
+            func record(_ song: JSONObject) -> JSONObject { ["code": 0, "data": ["track_info": song]] }
+            // 替身只接受固定 QQ 路由，核对歌曲身份和请求格式，不访问网络。
+            func lookup(_ track: JSONObject = qqTrack, suggestions: [[String]], records: [String: JSONObject],
+                        lyricID: Int? = nil, lyricCode: Int = 0) throws -> (lines: [JSONObject], queries: [String], mids: [String], ids: [Int]) {
+                var queries = [String](), mids = [String](), ids = [Int]()
+                let result = try findQQLyrics(track) { url in
+                    let parts = URLComponents(url: url, resolvingAgainstBaseURL: false)!
+                    if url.host == "c.y.qq.com" {
+                        try check(url.path == "/splcloud/fcgi-bin/smartbox_new.fcg", "QQ 使用固定联想搜索路由")
+                        let query = parts.queryItems!.first { $0.name == "key" }!.value!
+                        let index = queries.count; queries.append(query)
+                        let values = index < suggestions.count ? suggestions[index] : []
+                        return ["code": 0, "data": ["song": ["itemlist": values.map { ["mid": $0] }]]]
+                    }
+                    try check(url.host == "u.y.qq.com" && url.path == "/cgi-bin/musicu.fcg", "QQ 详情和歌词使用固定 MusicU 路由")
+                    let raw = parts.queryItems!.first { $0.name == "data" }!.value!
+                    let request = try jsonObject(Data(raw.utf8))
+                    if let lyric = request["lyric"] as? JSONObject {
+                        try check(lyric["module"] as? String == "music.musichallSong.PlayLyricInfo" &&
+                                  lyric["method"] as? String == "GetPlayLyricInfo", "QQ 请求普通歌词接口")
+                        let params = lyric["param"] as! JSONObject, id = params["songID"] as! Int
+                        ids.append(id)
+                        try check(number(params["crypt"]) == 0 && number(params["qrc"]) == 0 &&
+                                  number(params["trans"]) == 1 && number(params["roma"]) == 1,
+                                  "QQ 请求原文、翻译、注音且关闭逐字和加密格式")
+                        var data = qqLyrics; data["songID"] = lyricID ?? id
+                        return ["code": 0, "lyric": ["code": lyricCode, "data": data]]
+                    }
+                    var response: JSONObject = ["code": 0]
+                    for key in request.keys.filter({ $0.hasPrefix("song") }).sorted() {
+                        let details = request[key] as! JSONObject
+                        let params = details["param"] as! JSONObject, mid = params["song_mid"] as! String
+                        mids.append(mid)
+                        response[key] = records[mid] ?? ["code": 1]
+                    }
+                    return response
+                }
+                return (result, queries, mids, ids)
+            }
+            var otherAlbum = qqSong("OtherAlbum", 10); otherAlbum["album"] = ["name": "Another Album"]
+            var preferred = qqSong("Preferred", 20); preferred["interval"] = 103
+            let selected = try lookup(suggestions: [["OtherAlbum", "Preferred", "Preferred"], ["Preferred"]],
+                                      records: ["OtherAlbum": record(otherAlbum), "Preferred": record(preferred)])
+            try check(selected.queries == ["Example Song Example Artist", "Example Song"],
+                      "QQ 仅在检索词中移除版本括号，并提供带歌手及仅歌名两次查询")
+            try check(selected.mids == ["OtherAlbum", "Preferred"], "QQ 候选跨搜索去重后批量查询详情")
+            try check(selected.ids == [20] && selected.lines.count == 2, "QQ 优先同专辑并返回原文、翻译与注音")
+            let bounded = try lookup(suggestions: [["A1", "A2", "A3", "A4", "IgnoredA"], ["B1", "B2", "B3", "B4", "IgnoredB"]], records: [:])
+            try check(bounded.mids.count == 8 && !bounded.mids.contains("IgnoredA") && !bounded.mids.contains("IgnoredB"),
+                      "QQ 每次搜索只取四个候选，最多批量查询八首")
+            try check(bounded.lines.isEmpty && bounded.ids.isEmpty, "QQ 无匹配时不请求歌词")
+            let invalidMID = try lookup(suggestions: [["../song", "a?b", String(repeating: "a", count: 65)], []], records: [:])
+            try check(invalidMID.mids.isEmpty && invalidMID.ids.isEmpty, "QQ 拒绝不合法歌曲标识")
+            for (field, wrong) in [("title", "Example Song"), ("mid", "DifferentMID"), ("interval", 104.1),
+                                   ("interval", 0), ("interval", true), ("singer", [["name": "Someone Else"]]),
+                                   ("id", 0), ("id", true), ("id", 1.5)] as [(String, Any)] {
+                var song = qqSong("Candidate", 30); song[field] = wrong
+                let rejected = try lookup(suggestions: [["Candidate"], []], records: ["Candidate": record(song)])
+                try check(rejected.lines.isEmpty && rejected.ids.isEmpty, "QQ 拒绝错配或无效歌曲字段：" + field)
+            }
+            var failed = record(qqSong("Candidate", 30)); failed["code"] = 1
+            let failedDetail = try lookup(suggestions: [["Candidate"], []], records: ["Candidate": failed])
+            try check(failedDetail.lines.isEmpty && failedDetail.ids.isEmpty, "QQ 详情失败时不请求歌词")
+            var boundarySong = qqSong("Candidate", 30); boundarySong["interval"] = 104
+            let boundary = try lookup(suggestions: [["Candidate"], []], records: ["Candidate": record(boundarySong)])
+            try check(boundary.ids == [30], "QQ 接受四秒内的媒体时长精度差")
+            var duet = qqSong("Candidate", 30)
+            duet["singer"] = [["name": "First Artist"], ["name": "Second Artist"]]
+            var duetTrack = qqTrack; duetTrack["artist"] = "First Artist / Second Artist"
+            let duetResult = try lookup(duetTrack, suggestions: [["Candidate"], []], records: ["Candidate": record(duet)])
+            try check(duetResult.ids == [30], "QQ 按顺序合并多位歌手匹配")
+            for field in ["title", "artist", "duration"] {
+                var invalidTrack = qqTrack; invalidTrack.removeValue(forKey: field)
+                let missingTrack = try lookup(invalidTrack, suggestions: [], records: [:])
+                try check(missingTrack.queries.isEmpty && missingTrack.lines.isEmpty, "QQ 缺少当前歌曲必要字段时不查询：" + field)
+            }
+            try rejects("QQ 拒绝与所选歌曲不同的歌词 ID") {
+                _ = try lookup(suggestions: [["Candidate"], []], records: ["Candidate": record(qqSong("Candidate", 30))], lyricID: 31)
+            }
+            try rejects("QQ 拒绝失败的歌词子请求") {
+                _ = try lookup(suggestions: [["Candidate"], []], records: ["Candidate": record(qqSong("Candidate", 30))], lyricCode: 1)
+            }
+        }
         for translation in [false, true] {
             for phonetic in [false, true] {
                 let options = try validatedLyricOptions(["translationEnabled": translation, "phoneticEnabled": phonetic])
