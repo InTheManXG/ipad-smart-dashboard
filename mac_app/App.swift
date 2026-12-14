@@ -317,10 +317,10 @@ struct ControlView: View {
                     Toggle("显示翻译", isOn: Binding(get: { model.musicTranslationEnabled }, set: { enabled in
                         Task { await model.setMusicLyrics(translation: enabled, phonetic: model.musicPhoneticEnabled) }
                     }))
-                    Toggle("显示注音", isOn: Binding(get: { model.musicPhoneticEnabled }, set: { enabled in
+                    Toggle("显示发音", isOn: Binding(get: { model.musicPhoneticEnabled }, set: { enabled in
                         Task { await model.setMusicLyrics(translation: model.musicTranslationEnabled, phonetic: enabled) }
                     }))
-                    Text("翻译帮助理解歌词，注音帮助跟唱；可同时开启。仅显示歌词源已提供的内容，没有时不占位。")
+                    Text("翻译和发音可同时显示。使用 Apple Music 时，在“音乐”中打开歌词可加载苹果提供的译文和发音。两个开关只控制看板。")
                         .font(.callout).foregroundStyle(.secondary)
                 }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
             }

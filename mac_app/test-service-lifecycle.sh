@@ -11,5 +11,5 @@ fi
 
 mkdir -p .build
 xcrun swiftc -parse-as-library -swift-version 5 -module-cache-path .build/swift-cache -target "$(uname -m)-apple-macosx13.0" \
-  mac_app/UserAgent.swift mac_app/ConsoleOrder.swift mac_app/AppDisplayName.swift mac_app/ConsoleActions.swift mac_app/LocalPairing.swift mac_app/NativeCore.swift mac_app/CodexCollector.swift mac_app/NativeMusic.swift mac_app/NativeServer.swift tests/ServiceLifecycleTests.swift -o .build/service-lifecycle-tests
+  mac_app/UserAgent.swift mac_app/ConsoleOrder.swift mac_app/AppDisplayName.swift mac_app/ConsoleActions.swift mac_app/LocalPairing.swift mac_app/NativeCore.swift mac_app/CodexCollector.swift mac_app/AppleMusicLyrics.swift mac_app/NativeMusic.swift mac_app/NativeServer.swift tests/ServiceLifecycleTests.swift -o .build/service-lifecycle-tests
 .build/service-lifecycle-tests

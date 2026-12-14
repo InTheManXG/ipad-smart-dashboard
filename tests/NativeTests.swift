@@ -428,6 +428,100 @@ import Darwin
             try Data("not a SQLite database".utf8).write(to: corruptMusicPath)
             try check(neteaseSongID(musicTrack, databaseURL: corruptMusicPath) == nil, "损坏数据库时回退搜索")
         }
+        do {
+            // 模拟苹果逐字歌词。附加文本的顺序与原文不同，且部分行没有翻译或发音。
+            let xml = """
+                <tt xmlns="http://www.w3.org/ns/ttml" xmlns:itunes="http://music.apple.com/lyric-ttml-internal" xml:lang="en">
+                  <head><metadata><iTunesMetadata xmlns="http://music.apple.com/lyric-ttml-internal">
+                    <translations>
+                      <translation type="subtitle" xml:lang="ja"><text for="L2">別の言語</text></translation>
+                      <translation type="subtitle" xml:lang="zh-Hans"><text for="L9">无对应行</text><text for="L2">第二句</text></translation>
+                    </translations>
+                    <transliterations><transliteration xml:lang="en-Latn">
+                      <text for="L2">second</text><text for="L1"><span>one</span> <span>two</span></text>
+                    </transliteration></transliterations>
+                  </iTunesMetadata></metadata></head>
+                  <body><div>
+                    <p begin="2.500" itunes:key="L1"><span>First</span> <span>line</span></p>
+                    <p begin="1:03.456" itunes:key="L2">Second line</p>
+                    <p begin="00:01:12.1" itunes:key="L3">Third line</p>
+                    <p begin="invalid" itunes:key="L9">无时间轴</p>
+                  </div></body>
+                </tt>
+                """
+            let lines = AppleMusicLyrics.parse(xml)
+            try check(lines.count == 3 && lines.compactMap { number($0["time"]) } == [2.5, 63.456, 72.1], "苹果秒、分、小时格式及无效时间")
+            try check(lines[0]["text"] as? String == "First line" && lines[0]["phonetic"] as? String == "one two" &&
+                      lines[0]["translation"] == nil, "逐字原文及发音保留词间空格，缺译文不占行")
+            try check(lines[1]["translation"] as? String == "第二句" && lines[1]["phonetic"] as? String == "second" &&
+                      lines[2]["translation"] == nil && lines[2]["phonetic"] == nil, "按行号匹配中文翻译和发音，不能按位置硬拼")
+            let replacement = xml.replacingOccurrences(of: "subtitle", with: "replacement")
+            let replaced = AppleMusicLyrics.parse(replacement)
+            try check(replaced[1]["text"] as? String == "第二句" && replaced[1]["translation"] == nil, "简体替换文本不作为额外译文")
+            try check(AppleMusicLyrics.parse("<!DOCTYPE tt>" + xml).isEmpty &&
+                      AppleMusicLyrics.parse("<tt><body><p>无时间轴</p></body></tt>").isEmpty, "拒绝外部文档定义与无时间轴歌词")
+
+            let directory = root.appendingPathComponent("apple-music")
+            let folder = directory.appendingPathComponent("fsCachedData"), database = directory.appendingPathComponent("Cache.db")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let track: JSONObject = ["state": "ready", "source": "Apple Music", "trackId": "apple-track",
+                "title": "示例歌曲", "artist": "示例歌手", "album": "示例专辑", "duration": 100.0, "playing": false]
+            try check(AppleMusicLyrics.lookup(track, directory: directory) == nil &&
+                      !FileManager.default.fileExists(atPath: database.path), "缓存不存在时不创建 Apple Music 数据库")
+            var db: OpaquePointer?
+            try check(sqlite3_open(database.path, &db) == SQLITE_OK, "创建隔离苹果缓存")
+            defer { sqlite3_close(db) }
+            func sql(_ statement: String) throws {
+                guard sqlite3_exec(db, statement, nil, nil, nil) == SQLITE_OK else { throw ControlError("苹果缓存夹具失败") }
+            }
+            try sql("""
+                CREATE TABLE cfurl_cache_response (entry_ID INTEGER PRIMARY KEY, request_key TEXT);
+                CREATE TABLE cfurl_cache_receiver_data (entry_ID INTEGER PRIMARY KEY, isDataOnFS INTEGER, receiver_data BLOB);
+                INSERT INTO cfurl_cache_response VALUES (1, 'https://amp-api.music.apple.com/v1/catalog/cn/songs?include=syllable-lyrics');
+                """)
+            let response = try jsonData(["data": [["type": "songs",
+                "attributes": ["name": "示例歌曲", "artistName": "示例歌手", "albumName": "示例专辑", "durationInMillis": 100012],
+                "relationships": ["syllable-lyrics": ["data": [["attributes": ["ttmlLocalizations": xml]]]]]]]])
+            let name = UUID().uuidString, file = folder.appendingPathComponent(name)
+            try sql("INSERT INTO cfurl_cache_receiver_data VALUES (1, 1, '\(name)')")
+            try response.write(to: directory.appendingPathComponent("outside"))
+            try FileManager.default.createSymbolicLink(at: file, withDestinationURL: directory.appendingPathComponent("outside"))
+            try check(AppleMusicLyrics.lookup(track, directory: directory) == nil, "缓存文件不能跟随符号链接")
+            try FileManager.default.removeItem(at: file)
+
+            let counter = DispatchSemaphore(value: 0)
+            let music = NativeMusic(appleCache: directory) { _ in
+                counter.signal()
+                return [["time": 0.0, "text": "在线回退"]]
+            }
+            func waitForLine(_ text: String, _ now: Date) throws {
+                let deadline = Date().addingTimeInterval(2)
+                repeat {
+                    music.update(track, now: now)
+                    if (music.snapshot()["lines"] as? [JSONObject])?.first?["text"] as? String == text { return }
+                    Thread.sleep(forTimeInterval: 0.002)
+                } while Date() < deadline
+                throw ControlError("等待苹果歌词超时")
+            }
+            let started = Date(timeIntervalSince1970: 0)
+            try waitForLine("在线回退", started)
+            try check(counter.wait(timeout: .now()) == .success, "苹果缓存缺失时复用在线检索")
+            try response.write(to: file)
+            try waitForLine("First line", started.addingTimeInterval(5))
+            try check(counter.wait(timeout: .now()) == .timedOut, "苹果歌词晚到时替换整份时间轴且不重复联网")
+            for (field, value) in [("source", "Spotify"), ("title", "示例歌曲 (Live)"), ("artist", "翻唱"),
+                                   ("album", "重新录制"), ("duration", 102.0)] as [(String, Any)] {
+                var wrong = track; wrong[field] = value
+                try check(AppleMusicLyrics.lookup(wrong, directory: directory) == nil, "拒绝苹果歌曲信息不一致：" + field)
+            }
+            let inline = response.map { String(format: "%02x", $0) }.joined()
+            try sql("UPDATE cfurl_cache_receiver_data SET isDataOnFS=0, receiver_data=X'\(inline)'")
+            let before = try Data(contentsOf: database)
+            try check(try jsonData(AppleMusicLyrics.lookup(track, directory: directory) ?? []) == jsonData(lines) &&
+                      Data(contentsOf: database) == before, "苹果内联和文件缓存解析相同且数据库只读")
+            try sql("UPDATE cfurl_cache_response SET request_key='https://example.org/v1/catalog/cn/songs?include=syllable-lyrics'")
+            try check(AppleMusicLyrics.lookup(track, directory: directory) == nil, "忽略其他来源的缓存")
+        }
         for initialState in ["missing", "error", "ready"] {
             let lookupLock = NSLock(), lookupFinished = DispatchSemaphore(value: 0)
             var lookupCalls = 0

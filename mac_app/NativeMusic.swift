@@ -273,12 +273,21 @@ func playerSnapshot(_ data: Data) throws -> JSONObject {
 final class NativeMusic {
     private let lock = NSLock(), commandLock = NSLock()
     private let lookupLyrics: (JSONObject) throws -> [JSONObject]
+    private let appleCache: URL
     private var value: JSONObject = ["state": "offline"], received = 0.0, enabled = true
     private var layout = "standard"
     private var translationEnabled = false, phoneticEnabled = false
-    private var cache: [String: (Date, String, [JSONObject])] = [:], loading = Set<String>()
+    private struct CachedLyrics {
+        let fetched: Date
+        let state: String
+        let lines: [JSONObject]
+        var retryAppleAt: Date?
+    }
+    private var cache: [String: CachedLyrics] = [:], loading = Set<String>()
     private var completed = [String: Bool](), order = [String]()
-    init(lookupLyrics: @escaping (JSONObject) throws -> [JSONObject] = findLyrics) { self.lookupLyrics = lookupLyrics }
+    init(appleCache: URL = AppleMusicLyrics.cacheDirectory, lookupLyrics: @escaping (JSONObject) throws -> [JSONObject] = findLyrics) {
+        self.appleCache = appleCache; self.lookupLyrics = lookupLyrics
+    }
     func setEnabled(_ next: Bool) { lock.lock(); enabled = next; if !next { value = ["state": "offline"] }; lock.unlock() }
     func setLayout(_ next: String) { lock.lock(); layout = (try? validatedMusicLayout(next)) ?? "standard"; lock.unlock() }
     func setLyricOptions(translation: Bool, phonetic: Bool) { lock.lock(); translationEnabled = translation; phoneticEnabled = phonetic; lock.unlock() }
@@ -294,24 +303,43 @@ final class NativeMusic {
         }
         return result
     }
+    private func loadLyrics(_ track: JSONObject, previous: CachedLyrics?, now: Date) -> CachedLyrics {
+        let apple = track["source"] as? String == "Apple Music"
+        if apple, let lines = AppleMusicLyrics.lookup(track, directory: appleCache) {
+            // 苹果的行号只对应本份时间轴，不把其发音或翻译拼到其他版本的歌词上。
+            return CachedLyrics(fetched: now, state: "ready", lines: lines)
+        }
+        // 用户可能在播放后才展开苹果歌词。只补查本地缓存，不反复发起网络搜索。
+        let retry = apple ? now.addingTimeInterval(5) : nil
+        if var previous, previous.state == "ready" || now.timeIntervalSince(previous.fetched) < 60 {
+            previous.retryAppleAt = retry
+            return previous
+        }
+        do {
+            let lines = try lookupLyrics(track)
+            return CachedLyrics(fetched: now, state: lines.isEmpty ? "missing" : "ready", lines: lines, retryAppleAt: retry)
+        } catch {
+            return CachedLyrics(fetched: now, state: "error", lines: [], retryAppleAt: retry)
+        }
+    }
     func update(_ track: JSONObject, now: Date = Date()) {
         lock.lock(); defer { lock.unlock() }
         guard enabled else { return }
         var next = track
         if let id = track["trackId"] as? String {
-            if let cached = cache[id] { next["lyricsState"] = cached.1; next["lines"] = cached.2 }
+            let cached = cache[id]
+            if let cached { next["lyricsState"] = cached.state; next["lines"] = cached.lines }
             // 切歌时播放记录可能尚未落盘，未匹配与请求失败都须重试，不能永久缓存无歌词。
-            if !loading.contains(id) && (cache[id] == nil || (cache[id]!.1 != "ready" && now.timeIntervalSince(cache[id]!.0) >= 60)) {
+            let due = cached.map { ($0.state != "ready" && now.timeIntervalSince($0.fetched) >= 60) ||
+                ($0.retryAppleAt.map { now >= $0 } ?? false) } ?? true
+            if due && !loading.contains(id) {
                 loading.insert(id)
                 DispatchQueue.global().async {
-                    let result = Result { try self.lookupLyrics(track) }
+                    let result = self.loadLyrics(track, previous: cached, now: now)
                     self.lock.lock(); defer { self.lock.unlock() }
-                    switch result {
-                    case .success(let lines): self.cache[id] = (now, lines.isEmpty ? "missing" : "ready", lines)
-                    case .failure: self.cache[id] = (now, "error", [])
-                    }
+                    self.cache[id] = result
                     self.loading.remove(id)
-                    if self.cache.count > 32, let oldest = self.cache.min(by: { $0.value.0 < $1.value.0 })?.key { self.cache.removeValue(forKey: oldest) }
+                    if self.cache.count > 32, let oldest = self.cache.min(by: { $0.value.fetched < $1.value.fetched })?.key { self.cache.removeValue(forKey: oldest) }
                 }
             }
         }

@@ -106,7 +106,7 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$stage/control.iconset" -o "$contents/Resources/AppIcon.icns"
 xcrun swiftc -parse-as-library -swift-version 5 -O -module-cache-path "$root/.build/swift-cache" -target "arm64-apple-macosx$deployment_target" \
-  "$root/mac_app/AppDisplayName.swift" "$root/mac_app/ConsoleActions.swift" "$root/mac_app/LocalPairing.swift" "$root/mac_app/NativeCore.swift" "$root/mac_app/CodexCollector.swift" "$root/mac_app/NativeMusic.swift" \
+  "$root/mac_app/AppDisplayName.swift" "$root/mac_app/ConsoleActions.swift" "$root/mac_app/LocalPairing.swift" "$root/mac_app/NativeCore.swift" "$root/mac_app/CodexCollector.swift" "$root/mac_app/AppleMusicLyrics.swift" "$root/mac_app/NativeMusic.swift" \
   "$root/mac_app/NativeServer.swift" "$root/mac_app/NativeMain.swift" -o "$contents/MacOS/iPadService"
 xcrun swiftc -parse-as-library -swift-version 5 -O -module-cache-path "$root/.build/swift-cache" -target "arm64-apple-macosx$deployment_target" \
   -F "$contents/Frameworks" -framework Sparkle -Xlinker -rpath -Xlinker '@executable_path/../Frameworks' \
