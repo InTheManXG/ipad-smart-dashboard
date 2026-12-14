@@ -30,4 +30,6 @@
 
 `web/qq-music.png` 是 [QQ 音乐 Mac App Store 页面](https://apps.apple.com/cn/app/id595615424) 提供的应用图标，仅用于标识当前播放器来源；图标和相关商标属于其权利人，不包含在本项目 MIT 许可内。
 
-Apple、Codex、OpenAI、网易云音乐和 QQ 音乐名称仅用于说明兼容功能，不代表官方背书。
+`web/apple-music.png` 来自 [Apple Music 官网的触屏图标](https://music.apple.com/assets/favicon/favicon-180.png)，仅用于标识播放来源。图标和相关商标归 Apple 所有，不包含在本项目 MIT 许可内。
+
+Apple、Apple Music、Codex、OpenAI、网易云音乐和 QQ 音乐名称仅用于说明兼容功能，不代表官方背书。

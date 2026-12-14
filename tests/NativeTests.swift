@@ -255,6 +255,76 @@ import Darwin
                 _ = try lookup(suggestions: [["Candidate"], []], records: ["Candidate": record(qqSong("Candidate", 30))], lyricCode: 1)
             }
         }
+        do {
+            // 媒体进程、播放时间和状态可能随轮询变化，同一首歌的控制标识必须保持稳定。
+            var mediaInfo: JSONObject = ["bundleIdentifier": "com.apple.Music", "title": "風景 (feat. 小雲)",
+                "artist": "樂隊", "album": "風景 - Single", "playing": true, "duration": 205.5,
+                "elapsedTime": 0, "elapsedTimeNow": 31.25, "contentItemIdentifier": "仅播放器内部使用"]
+            let apple = try playerSnapshot(jsonData(mediaInfo))
+            try check(apple["source"] as? String == "Apple Music" && apple["state"] as? String == "ready" &&
+                      apple["playing"] as? Bool == true && number(apple["position"]) == 31.25, "Apple Music 采用当前进度")
+            try check(apple["title"] as? String == "風景 (feat. 小雲)" && apple["artist"] as? String == "樂隊" &&
+                      apple["album"] as? String == "風景 - Single" && apple["contentItemIdentifier"] == nil, "保留原始署名且不透传内部标识")
+            mediaInfo["bundleIdentifier"] = "example.helper"
+            mediaInfo["parentApplicationBundleIdentifier"] = "com.apple.Music"
+            mediaInfo["elapsedTimeNow"] = NSNull(); mediaInfo["elapsedTime"] = 32; mediaInfo["playing"] = false
+            let paused = try playerSnapshot(jsonData(mediaInfo))
+            try check(paused["trackId"] as? String == apple["trackId"] as? String && paused["source"] as? String == "Apple Music" &&
+                      paused["playing"] as? Bool == false && number(paused["position"]) == 32, "Apple Music 辅助进程暂停时回退原始进度")
+            mediaInfo["title"] = "另一首"
+            try check(try playerSnapshot(jsonData(mediaInfo))["trackId"] as? String != apple["trackId"] as? String, "Apple Music 切歌后不复用旧标识")
+            mediaInfo["bundleIdentifier"] = "com.tencent.QQMusicMac"
+            try check(try playerSnapshot(jsonData(mediaInfo))["source"] as? String == "QQ 音乐", "已识别的播放器优先于父应用")
+            mediaInfo["bundleIdentifier"] = "example.helper"; mediaInfo["parentApplicationBundleIdentifier"] = "example.other"
+            try check(try playerSnapshot(jsonData(mediaInfo))["state"] as? String == "idle", "不通过歌名猜测未知播放器")
+
+            func song(_ id: Int, _ name: String = "风景", _ singers: [String] = ["乐队", "小云"],
+                      album: String = "风景", duration: Int = 205500) -> JSONObject {
+                ["id": id, "name": name, "artists": singers.map { ["name": $0] }, "album": ["name": album], "duration": duration]
+            }
+            var queries = [String](), ids = [String]()
+            func lookup(_ track: JSONObject, _ pages: [[JSONObject]]) throws -> [JSONObject] {
+                queries = []; ids = []
+                return try findNeteaseLyrics(track) { path, parameters in
+                    if path == "search/get" {
+                        let index = queries.count
+                        queries.append(parameters["s"] ?? "")
+                        return ["result": ["songs": index < pages.count ? pages[index] : []]]
+                    }
+                    try check(path == "song/lyric", "Apple Music 仅访问原有歌词接口")
+                    ids.append(parameters["id"] ?? "")
+                    return ["lrc": ["lyric": "[00:12.50]原文"], "tlyric": ["lyric": "[00:12.50]译文"],
+                            "romalrc": ["lyric": "[00:12.50]注音"]]
+                }
+            }
+            let result = try lookup(apple, [[song(1, album: "精选辑"), song(2, duration: 205900)]])
+            try check(queries == ["风景 乐队"] && ids == ["2"], "繁简、客席署名及单曲专辑后缀不影响同专辑优先")
+            try check(result.count == 1 && result[0]["translation"] as? String == "译文" &&
+                      result[0]["phonetic"] as? String == "注音" && number(result[0]["time"]) == 12.5, "Apple Music 复用翻译和注音时间轴")
+            var duet = apple; duet["title"] = "風景"; duet["artist"] = "樂隊 和 小雲"
+            _ = try lookup(duet, [[], [song(3, "风景", ["乐队"]), song(4)]])
+            try check(queries == ["风景 乐队 和 小云", "风景"] && ids == ["4"], "仅歌名重试仍校验合唱歌手")
+            var repeated = apple; repeated["artist"] = "樂隊 & 小雲"
+            _ = try lookup(repeated, [[song(11)]])
+            try check(ids == ["11"], "歌名和歌手栏都列出客席时不重复拼接")
+            var solo = apple; solo["title"] = "風景"
+            _ = try lookup(solo, [[song(12, "风景 (feat. 小云)", ["乐队"])]])
+            try check(ids.isEmpty, "不把候选歌名中的客席署名直接丢弃")
+            var live = apple; live["title"] = "風景 [feat. 小雲] (Live)"
+            _ = try lookup(live, [[song(5), song(6, "风景 (Live)", ["乐队", "其他歌手"]),
+                                   song(7, "风景 (Live)", duration: 209501), song(8, "风景 (Remix)")]])
+            try check(queries.count == 2 && ids.isEmpty, "Apple Music 拒绝错误版本、客席歌手和超过四秒的时长差")
+            _ = try lookup(live, [[song(9, "风景 (Live)")]])
+            try check(ids == ["9"], "移动客席署名后仍可匹配同一现场版")
+            for key in ["title", "artist", "duration"] {
+                var missing = apple; missing.removeValue(forKey: key)
+                _ = try lookup(missing, [])
+                try check(queries.isEmpty && ids.isEmpty, "Apple Music 缺少必要信息时不检索：" + key)
+            }
+            var other = apple; other["source"] = "Spotify"
+            _ = try lookup(other, [[song(10)]])
+            try check(queries == ["風景 (feat. 小雲) 樂隊"] && ids.isEmpty, "其他播放器保持原检索词和匹配规则")
+        }
         for translation in [false, true] {
             for phonetic in [false, true] {
                 let options = try validatedLyricOptions(["translationEnabled": translation, "phoneticEnabled": phonetic])

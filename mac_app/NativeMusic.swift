@@ -83,27 +83,74 @@ func neteaseSongID(_ track: JSONObject, databaseURL: URL = FileManager.default.h
     }
     return nil
 }
-func findNeteaseLyrics(_ track: JSONObject) throws -> [JSONObject] {
-    let title = normalizeSong(track["title"] as? String ?? ""), artist = normalizeSong(track["artist"] as? String ?? "")
-    let album = normalizeSong(track["album"] as? String ?? ""), duration = number(track["duration"]) ?? 0
+
+// 只在检索 Apple Music 歌曲时统一两边的署名，播放快照和歌词原文均保留原样。
+private struct LyricCredits {
+    let title: String
+    let artists: [String]
+    let album: String
+    let hasFeaturedArtist: Bool
+
+    init(title: String, artists: [String], album: String, appleMusic: Bool) {
+        guard appleMusic else {
+            self.title = title; self.artists = artists; self.album = album; hasFeaturedArtist = false
+            return
+        }
+        func simplified(_ text: String) -> String {
+            text.applyingTransform(StringTransform("Traditional-Simplified"), reverse: false) ?? text
+        }
+        var name = simplified(title), singers = artists.map(simplified)
+        let originalTitle = name
+        // Apple 常把客席歌手放在歌名里，网易云则列在歌手栏。只移动明确的署名，保留 Live、Remix 等版本。
+        for credit in matches(#"[\[(（]\s*(?:feat(?:uring)?|ft)\.?\s+([^\])）]+)[\])）]"#, name) {
+            let guest = trimmed(credit[1])
+            let guestKey = normalizeSong(guest)
+            guard !guestKey.isEmpty else { continue }
+            name = name.replacingOccurrences(of: credit[0], with: "")
+            // 部分合唱已在歌手字段中列出客席歌手，不能再拼接一次。
+            let listed = singers.flatMap { $0.components(separatedBy: CharacterSet(charactersIn: "&、,，/")) }
+            if !listed.contains(where: { normalizeSong($0) == guestKey }) { singers.append(guest) }
+        }
+        hasFeaturedArtist = name != originalTitle
+        self.title = trimmed(name)
+        self.artists = singers
+        self.album = simplified(album).replacingOccurrences(of: #"\s+-\s+(Single|EP)$"#, with: "", options: [.regularExpression, .caseInsensitive])
+    }
+}
+
+func findNeteaseLyrics(_ track: JSONObject, fetch: (String, [String: String]) throws -> JSONObject = lyricFetch) throws -> [JSONObject] {
+    let appleMusic = track["source"] as? String == "Apple Music"
+    let rawArtist = track["artist"] as? String ?? "", duration = number(track["duration"]) ?? 0
+    let credits = LyricCredits(title: track["title"] as? String ?? "", artists: [rawArtist], album: track["album"] as? String ?? "", appleMusic: appleMusic)
+    let title = normalizeSong(credits.title), artist = credits.artists.map(normalizeSong).joined(), album = normalizeSong(credits.album)
+    if appleMusic && (title.isEmpty || normalizeSong(rawArtist).isEmpty || duration <= 0) { return [] }
     var songID = neteaseSongID(track)
     // 保留已核实的旧版补录，不能用其他同名版本的时间轴代替。
     if songID == nil && title == "梦醒时分" && artist == "周冰倩" && album == "梦醒时分" && abs(duration - 244.333) <= 1 { songID = 334909 }
-    if songID == nil {
-        let result = try lyricFetch("search/get", ["s": (track["title"] as? String ?? "") + " " + (track["artist"] as? String ?? ""), "type": "1", "limit": "30"])
+    // 合唱歌手的连接符可能让搜索漏掉整首歌。仅在首次未命中时按歌名重试，仍须核对歌手和时长。
+    let query = credits.title + " " + credits.artists[0]
+    for keyword in (appleMusic ? [query, credits.title] : [query]) where songID == nil {
+        let result = try fetch("search/get", ["s": keyword, "type": "1", "limit": "30"])
         let songs = (result["result"] as? JSONObject)?["songs"] as? [JSONObject] ?? []
         var candidates = [(Bool, Double, Int)]()
-        for song in songs {
-            let artists = (song["artists"] as? [JSONObject] ?? []).map { normalizeSong($0["name"] as? String ?? "") }
-            let delta = abs((number(song["duration"]) ?? 0) / 1000 - duration)
-            if normalizeSong(song["name"] as? String ?? "") == title && !artist.isEmpty && (artists.contains(artist) || artists.joined() == artist) && delta <= 4, let id = song["id"] as? Int {
-                candidates.append((normalizeSong((song["album"] as? JSONObject)?["name"] as? String ?? "") != album, delta, id))
+        for song in songs.prefix(30) {
+            guard let milliseconds = number(song["duration"]), milliseconds > 0, abs(milliseconds / 1000 - duration) <= 4,
+                  number(song["id"]) != nil, let id = song["id"] as? Int, id > 0 else { continue }
+            let candidate = LyricCredits(title: song["name"] as? String ?? "",
+                artists: (song["artists"] as? [JSONObject] ?? []).map { $0["name"] as? String ?? "" },
+                album: (song["album"] as? JSONObject)?["name"] as? String ?? "", appleMusic: appleMusic)
+            let artists = candidate.artists.map(normalizeSong)
+            // 明确标了客席歌手时，要核对完整阵容，避免把同名的独唱版与合作版混用。
+            let soloMatch = !credits.hasFeaturedArtist && !candidate.hasFeaturedArtist && artists.contains(artist)
+            if normalizeSong(candidate.title) == title && !artist.isEmpty &&
+                (soloMatch || artists.joined() == artist || (appleMusic && artists.joined(separator: "和") == artist)) {
+                candidates.append((normalizeSong(candidate.album) != album, abs(milliseconds / 1000 - duration), id))
             }
         }
         songID = candidates.sorted { $0.0 != $1.0 ? !$0.0 : ($0.1 != $1.1 ? $0.1 < $1.1 : $0.2 < $1.2) }.first?.2
     }
     guard let id = songID else { return [] }
-    let data = try lyricFetch("song/lyric", ["id": String(id), "lv": "-1", "kv": "-1", "tv": "-1", "rv": "-1"])
+    let data = try fetch("song/lyric", ["id": String(id), "lv": "-1", "kv": "-1", "tv": "-1", "rv": "-1"])
     return parseLyricResponse(data)
 }
 
@@ -205,11 +252,16 @@ func media(_ arguments: [String]) throws -> Data {
     return result.1
 }
 func readPlayer() throws -> JSONObject {
-    let data = try media(["get", "--no-artwork", "--now"])
+    try playerSnapshot(media(["get", "--no-artwork", "--now"]))
+}
+func playerSnapshot(_ data: Data) throws -> JSONObject {
     guard let player = try JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed) as? JSONObject else { return ["state": "idle"] }
     let sources = ["com.netease.163music": "网易云音乐", "com.apple.Music": "Apple Music", "com.spotify.client": "Spotify", "com.tencent.QQMusicMac": "QQ 音乐"]
-    guard let bundle = player["bundleIdentifier"] as? String, let source = sources[bundle] else { return ["state": "idle"] }
-    guard let duration = number(player["duration"]), let position = number(player["elapsedTimeNow"] ?? player["elapsedTime"]) else { return ["state": "unavailable"] }
+    // 系统有时返回辅助进程。仅在父应用明确为「音乐」时回退，统一用主应用生成歌曲标识。
+    var bundle = player["bundleIdentifier"] as? String ?? ""
+    if sources[bundle] == nil && player["parentApplicationBundleIdentifier"] as? String == "com.apple.Music" { bundle = "com.apple.Music" }
+    guard let source = sources[bundle] else { return ["state": "idle"] }
+    guard let duration = number(player["duration"]), let position = number(player["elapsedTimeNow"]) ?? number(player["elapsedTime"]) else { return ["state": "unavailable"] }
     let title = player["title"] as? String ?? "", artist = player["artist"] as? String ?? "", album = player["album"] as? String ?? ""
     let identity = try jsonData([bundle, title, artist, album, duration])
     let hash = SHA256.hash(data: identity).map { String(format: "%02x", $0) }.joined()

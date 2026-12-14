@@ -6,6 +6,12 @@ let musicControlAllowed = false;
 let musicInvalidated = false;
 let musicLayoutKey = '';
 const musicControlMessage = globalThis.controlRequiredMessage;
+// 来源由 Mac 上报，只能映射到看板自己的静态资源。
+const musicSourceIcons = new Map([
+  ['Apple Music', './apple-music.png'],
+  ['QQ 音乐', './qq-music.png'],
+  ['网易云音乐', './music-note.svg']
+]);
 
 function applyMusicLayout(visible, layout) {
   const mode = ['priority', 'full'].includes(layout) ? layout : 'standard';
@@ -107,7 +113,7 @@ function renderMusic() {
   const frame = lyricFrame(musicSnapshot, (performance.now() - musicReceived) / 1000);
   // 仅按已知来源选本地图标，切换播放器和断线时不残留上一来源的标识。
   const sourceLogo = musicNode('music-source-logo');
-  const iconPath = frame.source === 'QQ 音乐' ? './qq-music.png' : frame.source === '网易云音乐' ? './music-note.svg' : '';
+  const iconPath = musicSourceIcons.get(frame.source);
   if (iconPath && sourceLogo.getAttribute('src') !== iconPath) sourceLogo.setAttribute('src', iconPath);
   sourceLogo.hidden = !iconPath;
   const values = {'music-title':frame.title, 'music-artist':frame.artist, 'music-source':frame.source || '音乐播放器',
