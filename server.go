@@ -475,7 +475,7 @@ func (s *server) readStatus() (Object, error) {
 		return nil, errors.New("状态数据版本不支持")
 	}
 	result := selectFields(value, "state", "message", "plan", "primary", "secondary", "conversations", "conversationsTotal", "conversationsAvailable", "quotaAvailable", "cached", "updatedAt", "servedAt", "attention")
-	copyConversationCounts(result, value)
+	copyTaskIndicators(result, value)
 	return result, nil
 }
 

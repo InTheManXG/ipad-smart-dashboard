@@ -90,7 +90,7 @@ function render(data) {
   // 只读时说明授权入口；恢复后只清除此提示，保留其他操作结果。
   if (!controlAllowed) $('footer-note').textContent = controlRequiredMessage;
   else if ($('footer-note').textContent === controlRequiredMessage) $('footer-note').textContent = '';
-  updateAttention(data.attention, data.conversationsAvailable === true);
+  updateAttention(data.attention, data.conversationsAvailable === true, data.suppressFullMusicAttention === true);
   const {tasks, counts} = taskOverview(data);
   renderTaskLights(data.conversationsAvailable ? counts : null);
   const total = data.conversationsTotal ?? tasks.length;
@@ -191,7 +191,14 @@ function rememberAttention(value) {
   for (const key of attentionKeys(value)) dismissedAttention.add(key);
   saveAttentionDismissals();
 }
-function updateAttention(next, reset = true) {
+function onFullMusicPage() {
+  // 首屏任务可能先于音乐返回。加载后按可见位置判断，横滑不会同步修改网址。
+  const music = $('music');
+  return music.hidden
+    ? globalThis.location?.hash === '#music' && music.getAttribute('aria-busy') === 'true'
+    : music.clientWidth > 0 && Math.abs(music.getBoundingClientRect().left) < music.clientWidth / 2;
+}
+function updateAttention(next, reset = true, suppressOnMusic = false) {
   attention = next && typeof next.threadId === 'string' && typeof next.title === 'string' ? next : null;
   if (!attention) {
     if (reset) {
@@ -205,12 +212,8 @@ function updateAttention(next, reset = true) {
     $('attention-dialog').close();
     return;
   }
-  // 手势翻页不会更改网址。音乐页可见时用蓝灯提醒，离开后再弹出，不把问题标记为已处理。
-  const music = $('music');
-  const onMusic = music.hidden
-    ? globalThis.location?.hash === '#music' && music.getAttribute('aria-busy') === 'true'
-    : music.clientWidth && Math.abs(music.getBoundingClientRect().left) < music.clientWidth / 2;
-  if (onMusic || attentionKeys(attention).every(key => dismissedAttention.has(key))) {
+  // 仅在明确开启时隐藏，不写入“稍后处理”。离开音乐页或关闭开关后仍可提醒。
+  if ((suppressOnMusic && onFullMusicPage()) || attentionKeys(attention).every(key => dismissedAttention.has(key))) {
     $('attention-dialog').close();
     return;
   }

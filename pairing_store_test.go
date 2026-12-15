@@ -33,6 +33,28 @@ func TestConversationCounts(t *testing.T) {
 	}
 }
 
+func TestFullMusicAttention(t *testing.T) {
+	// 开关随任务快照传递，不能因缺少计数而丢失，也不能影响原有问题标识。
+	for _, flag := range []any{true, false, nil, 1, "true", Object{}} {
+		input := Object{"attention": Object{"threadId": "waiting", "title": "待确认", "requestIds": []any{"question"}}}
+		if flag != nil {
+			input["suppressFullMusicAttention"] = flag
+		}
+		status, err := cleanStatus(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, valid := flag.(bool)
+		got, present := status["suppressFullMusicAttention"]
+		if present != valid || (valid && got != flag) {
+			t.Fatal("全屏音乐开关必须只接收布尔值", flag, got)
+		}
+		if status["attention"].(Object)["requestIds"].([]any)[0] != "question" {
+			t.Fatal("隐藏弹窗不能移除问题标识")
+		}
+	}
+}
+
 func TestAttentionRequestIDs(t *testing.T) {
 	// 问题标识可供网页去重，快照白名单仍排除其他字段。
 	status, err := cleanStatus(Object{"attention": Object{"threadId": "thread", "title": "任务", "requestIds": []any{"first", "second"}, "private": "omit"}})

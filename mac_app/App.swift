@@ -30,6 +30,7 @@ struct PairedScreen: Identifiable {
     @Published var musicLayout = "standard"
     @Published var musicAppleStyleEnabled = false
     @Published var musicPriorityAppleStyleEnabled = false
+    @Published var suppressFullMusicAttention = false
     @Published var musicTranslationEnabled = false
     @Published var musicPhoneticEnabled = false
     @Published var musicLogin = false
@@ -96,6 +97,7 @@ struct PairedScreen: Identifiable {
             self.musicLayout = result["musicLayout"] as? String ?? "standard"
             self.musicAppleStyleEnabled = result["musicAppleStyleEnabled"] as? Bool ?? false
             self.musicPriorityAppleStyleEnabled = result["musicPriorityAppleStyleEnabled"] as? Bool ?? false
+            self.suppressFullMusicAttention = result["suppressFullMusicAttention"] as? Bool ?? false
             self.musicTranslationEnabled = result["musicTranslationEnabled"] as? Bool ?? false
             self.musicPhoneticEnabled = result["musicPhoneticEnabled"] as? Bool ?? false
             self.musicLogin = result["musicLogin"] as? Bool ?? false
@@ -132,6 +134,13 @@ struct PairedScreen: Identifiable {
         await perform(["action": "music-layout", "layout": layout, "appleStyleEnabled": enabled], success: "音乐样式已更新") { _ in
             if layout == "priority" { self.musicPriorityAppleStyleEnabled = enabled }
             else { self.musicAppleStyleEnabled = enabled }
+        }
+    }
+
+    func setSuppressFullMusicAttention(_ enabled: Bool) async {
+        guard musicLayout == "full" else { return }
+        await perform(["action": "music-layout", "layout": "full", "suppressFullMusicAttention": enabled], success: "任务提醒设置已更新") { _ in
+            self.suppressFullMusicAttention = enabled
         }
     }
 
@@ -333,6 +342,13 @@ struct ControlView: View {
                             Task { await model.setAppleMusicStyle(enabled, for: layout) }
                         })).toggleStyle(.switch)
                         Text("音乐优先和全屏音乐分别记住这个开关。所有播放器都可使用，背景随专辑封面变色，缺少封面时显示播放器图标。")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    if model.musicLayout == "full" {
+                        Toggle("全屏音乐时隐藏「需要我」弹窗", isOn: Binding(get: { model.suppressFullMusicAttention }, set: { enabled in
+                            Task { await model.setSuppressFullMusicAttention(enabled) }
+                        })).toggleStyle(.switch)
+                        Text("默认弹出提醒。开启后，音乐页只用蓝灯提示，返回工作看板时仍会弹出待处理的问题。")
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                     Divider()

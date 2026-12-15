@@ -145,7 +145,7 @@ func writeJSON(_ value: Any, _ url: URL) throws {
 }
 func configuration() throws -> JSONObject {
     if !FileManager.default.fileExists(atPath: NativePaths.config.path) {
-        return ["publicURL": "", "musicEnabled": false, "musicLayout": "standard", "musicAppleStyleEnabled": false, "musicPriorityAppleStyleEnabled": false, "musicTranslationEnabled": false, "musicPhoneticEnabled": false, "dashboardEnabled": false, "musicLogin": false]
+        return ["publicURL": "", "musicEnabled": false, "musicLayout": "standard", "musicAppleStyleEnabled": false, "musicPriorityAppleStyleEnabled": false, "suppressFullMusicAttention": false, "musicTranslationEnabled": false, "musicPhoneticEnabled": false, "dashboardEnabled": false, "musicLogin": false]
     }
     return try readJSON(NativePaths.config)
 }
@@ -172,16 +172,29 @@ func configuredAppleMusicStyle(_ config: JSONObject, for layout: String? = nil) 
           let flag = config[key] as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else { return false }
     return flag.boolValue
 }
+// 旧配置和异常值一律保留提醒，只有明确的布尔真值才允许隐藏。
+func configuredSuppressFullMusicAttention(_ config: JSONObject) -> Bool {
+    guard let flag = config["suppressFullMusicAttention"] as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else { return false }
+    return flag.boolValue
+}
 func updateMusicLayout(_ config: inout JSONObject, _ value: JSONObject) throws {
     let layout = try validatedMusicLayout(value["layout"])
-    // 只切换布局时不写样式，保留各自的选择。拒绝把数字 1 当作开启授权。
+    // 只修改请求中指定的选项，全部校验通过再写回，切换布局保留各自的偏好。
+    var updated = config
     if let flag = value["appleStyleEnabled"] {
         guard let key = appleMusicStyleKey(for: layout), let enabled = flag as? NSNumber, CFGetTypeID(enabled) == CFBooleanGetTypeID() else {
             throw ControlError("音乐样式设置不正确")
         }
-        config[key] = enabled.boolValue
+        updated[key] = enabled.boolValue
     }
-    config["musicLayout"] = layout
+    if let flag = value["suppressFullMusicAttention"] {
+        guard layout == "full", let enabled = flag as? NSNumber, CFGetTypeID(enabled) == CFBooleanGetTypeID() else {
+            throw ControlError("全屏音乐提醒设置不正确")
+        }
+        updated["suppressFullMusicAttention"] = enabled.boolValue
+    }
+    updated["musicLayout"] = layout
+    config = updated
 }
 func validatedLyricOptions(_ value: JSONObject) throws -> (translation: Bool, phonetic: Bool) {
     guard let translation = value["translationEnabled"] as? NSNumber, CFGetTypeID(translation) == CFBooleanGetTypeID(),

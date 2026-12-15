@@ -142,28 +142,50 @@ assert.deepEqual(lamps(player),[dark,dark,dark]);
 assert.equal(capsule['data-error'],'false','采集不可用时不显示过期错误');
 assert.match(player.get('music-task-lights')['aria-label'],/暂不可用/);
 
-// 首次打开全屏时状态可能先到。滑回看板后重现提醒，稍后处理不应让仍在等待的灯熄灭。
+// 首次打开全屏时任务可能先于音乐到达。缺少设置仍弹，明确隐藏时不能先闪一次弹窗。
 player.context.location = {hash:'#music'};
 music.hidden = true;
 music.setAttribute('aria-busy','true');
 const batch = Array.from({length:8},(_,i)=>({threadId:String(i),state:'running'}));
-const overflow = {conversationsTotal:12,attention:{threadId:'9',title:'等待确认'}};
+const overflow = {conversationsTotal:12,attention:{threadId:'9',title:'等待确认',requestIds:['first']}};
+const quiet = {...overflow,suppressFullMusicAttention:true};
+const promptDialog = player.get('attention-dialog');
+display(batch,quiet);
+assert.equal(promptDialog.shown,undefined,'开启隐藏时直接进入音乐页不闪弹');
 display(batch,overflow);
 assert.deepEqual(lamps(player),[['true','8'],dark,lit],'旧中继仍能提示列表外的等待');
-assert.equal(player.get('attention-dialog').open,false);
+assert.equal(promptDialog.open,true,'旧版没有开关时全屏音乐默认弹窗');
+assert.equal(player.get('open-codex').disabled,true,'提示不改变只读权限');
 Object.assign(music,{hidden:false,clientWidth:1024,getBoundingClientRect:()=>({left:0})});
 display(batch,{...overflow,conversationCounts:{running:10,done:1,waiting:2,error:0}});
 assert.deepEqual(lamps(player),[['true','10'],lit,['true','2']]);
-assert.equal(player.get('attention-dialog').open,false);
-display(batch,{...overflow,conversationCounts:{running:9,done:1,waiting:2,error:1}});
+assert.equal(promptDialog.open,true,'音乐加载后仍展示原提示');
+assert.equal(promptDialog.shown,1);
+for (const flag of [false, 'true', 1, null]) {
+  display(batch,{...overflow,suppressFullMusicAttention:flag});
+  assert.equal(promptDialog.open,true,'只有布尔值 true 可以隐藏弹窗');
+}
+display(batch,{...quiet,conversationCounts:{running:9,done:1,waiting:2,error:1}});
+assert.equal(promptDialog.open,false,'开启开关立即收起当前音乐页弹窗');
+assert.deepEqual(lamps(player),[['true','9'],lit,['true','2']]);
 assert.equal(capsule['data-error'],'true','列表外的错误仍能触发提醒');
+assert.equal(player.storage.has('dismissed-attention-v1'),false,'隐藏不记录稍后处理');
+display(batch,{...overflow,suppressFullMusicAttention:false});
+assert.equal(promptDialog.open,true,'关掉开关再次显示未处理的提醒');
+display(batch,quiet);
+assert.equal(promptDialog.open,false);
 music.getBoundingClientRect = () => ({left:1024});
-display(batch,overflow);
-assert.equal(player.get('attention-dialog').open,true);
+display(batch,quiet);
+assert.equal(promptDialog.open,true,'滑回任务页即使地址仍是音乐页也恢复提醒');
 player.get('attention-dismiss').onclick();
+music.getBoundingClientRect = () => ({left:0});
 display([{state:'waiting',threadId:'9'}],overflow);
-assert.equal(player.get('attention-dialog').open,false);
+assert.equal(promptDialog.open,false,'稍后处理后返回音乐页不再重复弹窗');
 assert.deepEqual(lamps(player),[dark,dark,lit],'同一等待只计一次');
+music.hidden = true;
+music.setAttribute('aria-busy','false');
+display(batch,{...quiet,attention:{...overflow.attention,requestIds:['next']}});
+assert.equal(promptDialog.open,true,'全屏音乐页不可用时不拦截新问题');
 
 // 同一行必须同时保留当前状态和独立未读标签，不能仅修复统计。
 context.document.createElement = () => ({style:{},children:[],setAttribute(){},append(...items){this.children.push(...items);}});

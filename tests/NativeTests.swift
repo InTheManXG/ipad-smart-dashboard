@@ -999,6 +999,29 @@ import Darwin
         }
         try check(configuredMusicLayout([:]) == "standard", "旧配置默认使用标准音乐布局")
         do {
+            var settings: JSONObject = ["musicLayout": "full", "musicAppleStyleEnabled": true]
+            try check(!configuredSuppressFullMusicAttention(settings), "升级后全屏音乐仍应默认弹窗")
+            for invalid in [1, "true", NSNull()] as [Any] {
+                try check(!configuredSuppressFullMusicAttention(["suppressFullMusicAttention": invalid]), "损坏的开关值不能隐藏提醒")
+                try rejects("隐藏开关严格校验布尔值") {
+                    try updateMusicLayout(&settings, ["layout": "full", "appleStyleEnabled": false, "suppressFullMusicAttention": invalid])
+                }
+                try check(configuredAppleMusicStyle(settings), "提醒校验失败时不能部分保存样式")
+            }
+            try updateMusicLayout(&settings, ["layout": "full", "suppressFullMusicAttention": true])
+            for layout in ["standard", "priority"] {
+                try rejects("只有全屏音乐可修改提醒开关") {
+                    try updateMusicLayout(&settings, ["layout": layout, "suppressFullMusicAttention": false])
+                }
+                try updateMusicLayout(&settings, ["layout": layout])
+            }
+            try updateMusicLayout(&settings, ["layout": "full"])
+            let restored = try jsonObject(jsonData(settings))
+            try check(configuredSuppressFullMusicAttention(restored) && configuredAppleMusicStyle(restored), "切换布局并重启后分别保留样式与提醒开关")
+            try updateMusicLayout(&settings, ["layout": "full", "suppressFullMusicAttention": false])
+            try check(!configuredSuppressFullMusicAttention(settings) && configuredAppleMusicStyle(settings), "恢复默认弹窗不影响音乐样式")
+        }
+        do {
             var settings: JSONObject = ["musicLayout": "full"]
             try check(!configuredAppleMusicStyle(settings) && !configuredAppleMusicStyle(["musicLayout": "full", "musicAppleStyleEnabled": NSNumber(value: 1)]), "旧配置和异常值均不启用新样式")
             try updateMusicLayout(&settings, ["layout": "full", "appleStyleEnabled": true])
@@ -1302,6 +1325,12 @@ import Darwin
         let backend = try NativeBackend(token: "test-only", console: console, screens: httpScreens)
         let visibleTask = UUID().uuidString.lowercased(), attentionTask = UUID().uuidString.lowercased()
         backend.conversations = ["conversations": [["threadId": visibleTask]], "attention": ["threadId": attentionTask]]
+        for layout in ["full", "standard", "priority"] {
+            for enabled in [true, false] {
+                backend.applyMusicSettings(["musicEnabled": enabled, "musicLayout": layout, "suppressFullMusicAttention": true])
+                try check(backend.status()["suppressFullMusicAttention"] as? Bool == (enabled && layout == "full"), "快照仅在启用全屏音乐时允许隐藏弹窗")
+            }
+        }
         try check(backend.canOpenConversation(visibleTask), "列表中的任务可打开")
         try check(backend.canOpenConversation(attentionTask), "可见八项之外的当前提醒也可打开")
         try check(!backend.canOpenConversation(UUID().uuidString.lowercased()), "不允许打开列表和提醒之外的任务")
@@ -1316,6 +1345,14 @@ import Darwin
         let pairURL = url.deletingLastPathComponent().appendingPathComponent("pairing/complete")
         let pairResult = try HTTPFetch.request(pairURL, body: ["code": localCode]) as! JSONObject
         let webToken = pairResult["token"] as! String
+        // 与公网共用同一任务快照。旧配置默认允许弹窗，单独开启后无需等待音乐快照。
+        for flag in [false, true, false] {
+            var options: JSONObject = ["musicEnabled": true, "musicLayout": "full"]
+            if flag { options["suppressFullMusicAttention"] = true }
+            backend.applyMusicSettings(options)
+            let status = try HTTPFetch.request(url, token: webToken, header: "X-Pairing-Token") as? JSONObject
+            try check(status?["suppressFullMusicAttention"] as? Bool == flag, "只读局域网任务接口同步全屏音乐提醒偏好")
+        }
         let permissionsURL = url.deletingLastPathComponent().appendingPathComponent("permissions")
         try check((try HTTPFetch.request(permissionsURL, token: webToken, header: "X-Pairing-Token") as? JSONObject)?["controlAllowed"] as? Bool == false, "真实HTTP默认只读")
         try check(backend.handle(HTTPMessage(method: "POST", path: "/api/console/run", headers: ["x-pairing-token": webToken], body: try jsonData(["id": actionID]))).0 == 403, "只读网页不能执行已配置命令")

@@ -41,8 +41,12 @@ func selectFields(value Object, names ...string) Object {
 	return result
 }
 
-// 明细最多八项，完整计数只透传四个有界整数。缺失或格式不对时，网页仍可按旧版明细点灯。
-func copyConversationCounts(result, input Object) {
+func copyTaskIndicators(result, input Object) {
+	// 隐藏只影响全屏音乐页的弹窗，不过滤待处理问题。旧客户端缺少开关时仍默认提醒。
+	if suppress, ok := input["suppressFullMusicAttention"].(bool); ok {
+		result["suppressFullMusicAttention"] = suppress
+	}
+	// 明细最多八项，完整计数只透传四个有界整数。缺失或格式不对时，网页仍可按旧版明细点灯。
 	counts, ok := input["conversationCounts"].(Object)
 	total, valid := number(input["conversationsTotal"])
 	if !ok || !valid || total != math.Trunc(total) {
@@ -83,7 +87,7 @@ func cleanStatus(value any) (Object, error) {
 		cleaned = append(cleaned, selectFields(item, "threadId", "title", "state", "unread", "elapsedSeconds"))
 	}
 	result["conversations"] = cleaned
-	copyConversationCounts(result, input)
+	copyTaskIndicators(result, input)
 	result["attention"] = nil
 	if attention, ok := input["attention"].(Object); ok {
 		result["attention"] = selectFields(attention, "threadId", "title")

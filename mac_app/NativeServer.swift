@@ -226,6 +226,7 @@ final class NativeBackend {
     let console: ConsoleActions
     var quota: JSONObject = ["plan": "未知", "primary": NSNull(), "secondary": NSNull(), "quotaAvailable": false]
     var conversations: JSONObject = ["conversationsAvailable": false, "conversations": [JSONObject]()]
+    private var suppressFullMusicAttention = false
     var server: LocalHTTPServer?
     var cloudPairing: JSONObject = ["paired": false]
     let token: String
@@ -235,9 +236,21 @@ final class NativeBackend {
         self.token = try token ?? displayToken()
         self.localPairing = LocalPairing(secret: self.token, screens: screens)
     }
+    func applyMusicSettings(_ config: JSONObject) {
+        let enabled = config["musicEnabled"] as? Bool ?? true
+        let layout = configuredMusicLayout(config)
+        music.setEnabled(enabled)
+        music.setLayout(layout, appleStyle: configuredAppleMusicStyle(config))
+        music.setLyricOptions(translation: config["musicTranslationEnabled"] as? Bool ?? false, phonetic: config["musicPhoneticEnabled"] as? Bool ?? false)
+        // 只同步当前布局下生效的值，保留用户切回全屏音乐时的偏好。
+        lock.lock(); defer { lock.unlock() }
+        suppressFullMusicAttention = enabled && layout == "full" && configuredSuppressFullMusicAttention(config)
+    }
     func status() -> JSONObject {
         lock.lock(); defer { lock.unlock() }
         var value = quota; value.merge(conversations) { _, new in new }
+        // 弹窗开关跟随任务同一份快照，避免音乐加载较慢时先弹出再关闭。
+        value["suppressFullMusicAttention"] = suppressFullMusicAttention
         value["state"] = "unknown"; value["schema"] = 1; value["servedAt"] = Date().timeIntervalSince1970
         return value
     }
@@ -319,10 +332,7 @@ final class NativeBackend {
         } catch { return json(["error": "操作失败，请检查输入或服务状态"], 400) }
     }
     func run() throws {
-        let initialConfig = try configuration()
-        music.setEnabled(initialConfig["musicEnabled"] as? Bool ?? true)
-        music.setLayout(configuredMusicLayout(initialConfig), appleStyle: configuredAppleMusicStyle(initialConfig))
-        music.setLyricOptions(translation: initialConfig["musicTranslationEnabled"] as? Bool ?? false, phonetic: initialConfig["musicPhoneticEnabled"] as? Bool ?? false)
+        applyMusicSettings(try configuration())
         var listenerError = ""
         // 公网不可用不能阻塞本地监听、采集和 App 状态刷新。
         Thread.detachNewThread {
@@ -412,9 +422,7 @@ final class NativeBackend {
         while true {
             try autoreleasepool {
                 let config = try configuration()
-                music.setEnabled(config["musicEnabled"] as? Bool ?? true)
-                music.setLayout(configuredMusicLayout(config), appleStyle: configuredAppleMusicStyle(config))
-                music.setLyricOptions(translation: config["musicTranslationEnabled"] as? Bool ?? false, phonetic: config["musicPhoneticEnabled"] as? Bool ?? false)
+                applyMusicSettings(config)
                 if server?.failed == true { listenerError = server?.errorDescription ?? ""; server?.stop(); server = nil }
                 if config["dashboardEnabled"] as? Bool != false && server == nil {
                     server = try LocalHTTPServer(port: 18088, host: "0.0.0.0", handler: handle); server?.start()
