@@ -518,16 +518,43 @@ import Darwin
                 CREATE TABLE cfurl_cache_receiver_data (entry_ID INTEGER PRIMARY KEY, isDataOnFS INTEGER, receiver_data BLOB);
                 INSERT INTO cfurl_cache_response VALUES (1, 'https://amp-api.music.apple.com/v1/catalog/cn/songs?include=syllable-lyrics');
                 """)
-            let response = try jsonData(["data": [["type": "songs",
-                "attributes": ["name": "示例歌曲", "artistName": "示例歌手", "albumName": "示例专辑", "durationInMillis": 100012,
-                               "artwork": ["url": "https://is1-ssl.mzstatic.com/image/thumb/sample/{w}x{h}{c}.{f}"]],
-                "relationships": ["syllable-lyrics": ["data": [["attributes": ["ttmlLocalizations": xml]]]]]]]])
+            func cacheResponse(_ metadata: JSONObject) throws -> Data {
+                let attributes: JSONObject = ["name": metadata["title"] ?? "", "artistName": metadata["artist"] ?? "",
+                    "albumName": metadata["album"] ?? "", "durationInMillis": 100012,
+                    "artwork": ["url": "https://is1-ssl.mzstatic.com/image/thumb/sample/{w}x{h}{c}.{f}"]]
+                return try jsonData(["data": [["type": "songs", "attributes": attributes,
+                    "relationships": ["syllable-lyrics": ["data": [["attributes": ["ttmlLocalizations": xml]]]]]]]])
+            }
+            let response = try cacheResponse(track)
             let name = UUID().uuidString, file = folder.appendingPathComponent(name)
             try sql("INSERT INTO cfurl_cache_receiver_data VALUES (1, 1, '\(name)')")
             try response.write(to: directory.appendingPathComponent("outside"))
             try FileManager.default.createSymbolicLink(at: file, withDestinationURL: directory.appendingPathComponent("outside"))
             try check(AppleMusicLyrics.lookup(track, directory: directory) == nil, "缓存文件不能跟随符号链接")
             try FileManager.default.removeItem(at: file)
+
+            // 播放资料库和歌词缓存可能来自不同地区，三个字段的字形也可能各不相同。
+            let traditional: JSONObject = ["source": "Apple Music", "title": "我們的記憶", "artist": "島嶼樂團",
+                                           "album": "《夏日》電視原聲帶", "duration": 100.0]
+            let simplified: JSONObject = ["source": "Apple Music", "title": "我们的记忆", "artist": "岛屿乐团",
+                                         "album": "《夏日》电视原声带", "duration": 100.0]
+            try cacheResponse(traditional).write(to: file)
+            try check(try jsonData(AppleMusicLyrics.lookup(simplified, directory: directory) ?? []) == jsonData(lines),
+                      "简体播放信息匹配繁体缓存，原文、发音和翻译保持不变")
+            try cacheResponse(simplified).write(to: file)
+            try check(try jsonData(AppleMusicLyrics.lookup(traditional, directory: directory) ?? []) == jsonData(lines),
+                      "繁体播放信息匹配简体歌名、歌手和专辑")
+            var localizedRemaster = traditional
+            localizedRemaster["title"] = "我們的記憶（重製版）"
+            localizedRemaster["album"] = "《夏日》電視原聲帶 (Remastered)"
+            try check(AppleMusicLyrics.lookup(localizedRemaster, directory: directory)?.count == lines.count &&
+                      AppleMusicLyrics.artworkURL(localizedRemaster, directory: directory) == nil,
+                      "简繁匹配兼容歌词重制版回退，封面仍需版本一致")
+            for (field, value) in [("title", "我們的記憶 (Live)"), ("title", "我們的記憶 (Remix)"),
+                                   ("artist", "另一個樂團"), ("album", "其他電視原聲帶"), ("duration", 101.1)] as [(String, Any)] {
+                var wrong = traditional; wrong[field] = value
+                try check(AppleMusicLyrics.lookup(wrong, directory: directory) == nil, "简繁匹配仍须核对版本、署名和时长：" + field)
+            }
 
             let counter = DispatchSemaphore(value: 0)
             let music = NativeMusic(appleCache: directory) { _ in
@@ -571,6 +598,14 @@ import Darwin
             try sql("INSERT INTO cfurl_cache_response SELECT 0, request_key FROM cfurl_cache_response WHERE entry_ID=1; INSERT INTO cfurl_cache_receiver_data VALUES (0, 0, X'\(hex)')")
             try check(AppleMusicLyrics.lookup(remaster, directory: directory)?.first?["text"] as? String == "Remastered line",
                       "苹果缓存中完整重制版优先于更近的无标注版本")
+            var mixed = remaster
+            mixed["album"] = "示例專輯 (2018 Remastering)"
+            try check(AppleMusicLyrics.lookup(mixed, directory: directory)?.first?["text"] as? String == "Remastered line",
+                      "简繁写法不同的完整版本仍优先于省略重制标注的缓存")
+            try cacheResponse(mixed).write(to: file)
+            try check(AppleMusicLyrics.lookup(remaster, directory: directory)?.first?["text"] as? String == "Remastered line",
+                      "多个完整版本同时命中时优先选择原字形")
+            try response.write(to: file)
             try sql("DELETE FROM cfurl_cache_receiver_data WHERE entry_ID=0; DELETE FROM cfurl_cache_response WHERE entry_ID=0")
             for (field, value) in [("source", "Spotify"), ("title", "示例歌曲 (Live)"), ("artist", "翻唱"),
                                    ("album", "重新录制"), ("duration", 102.0)] as [(String, Any)] {

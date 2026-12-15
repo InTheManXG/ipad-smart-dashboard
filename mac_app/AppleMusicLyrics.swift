@@ -42,7 +42,10 @@ enum AppleMusicLyrics {
         guard !title.isEmpty, !artist.isEmpty, !album.isEmpty else { return nil }
         let baseTitle = allowRemasterFallback ? normalizeSong(withoutRemasterSuffix(rawTitle)) : title
         let baseAlbum = allowRemasterFallback ? normalizeSong(withoutRemasterSuffix(rawAlbum)) : album
-        var fallback: T?
+        func sameText(_ a: String, _ b: String) -> Bool {
+            a == b || simplifiedMusicText(a) == simplifiedMusicText(b)
+        }
+        var localized: T?, fallback: T?
 
         var db: OpaquePointer?, statement: OpaquePointer?
         defer { sqlite3_finalize(statement); sqlite3_close(db) }
@@ -71,19 +74,28 @@ enum AppleMusicLyrics {
             guard let songs = (try? jsonObject(data))?["data"] as? [JSONObject] else { continue }
             for song in songs {
                 guard song["type"] as? String == "songs", let attributes = song["attributes"] as? JSONObject,
-                      let ms = number(attributes["durationInMillis"]), abs(ms / 1000 - seconds) <= 1,
-                      normalizeSong(attributes["artistName"] as? String ?? "") == artist else { continue }
+                      let ms = number(attributes["durationInMillis"]), abs(ms / 1000 - seconds) <= 1 else { continue }
+                let recordArtist = normalizeSong(attributes["artistName"] as? String ?? "")
+                guard sameText(recordArtist, artist) else { continue }
                 let name = normalizeSong(attributes["name"] as? String ?? "")
                 let recordAlbum = normalizeSong(attributes["albumName"] as? String ?? "")
-                if name == title && recordAlbum == album {
+                // 多个繁体字可能折叠为同一简体字，优先选择三个字段原字形都匹配的完整版本。
+                if name == title && recordAlbum == album && recordArtist == artist {
                     if let result = extract(song) { return result }
-                } else if fallback == nil, name == title || name == baseTitle, recordAlbum == album || recordAlbum == baseAlbum {
+                    continue
+                }
+                guard localized == nil else { continue }
+                let sameTitle = sameText(name, title), sameAlbum = sameText(recordAlbum, album)
+                if sameTitle && sameAlbum {
+                    localized = extract(song)
+                } else if allowRemasterFallback, fallback == nil,
+                          sameTitle || sameText(name, baseTitle), sameAlbum || sameText(recordAlbum, baseAlbum) {
                     // 只允许缓存省略播放信息里的重制标注。继续查完本批缓存，优先采用完整版本。
                     fallback = extract(song)
                 }
             }
         }
-        return fallback
+        return localized ?? fallback
     }
 
     private static func readCacheFile(_ url: URL) -> Data? {

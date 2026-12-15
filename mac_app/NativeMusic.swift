@@ -13,6 +13,10 @@ func matches(_ pattern: String, _ value: String) -> [[String]] {
 func normalizeSong(_ value: String) -> String {
     value.precomposedStringWithCompatibilityMapping.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.map(String.init).joined()
 }
+// Apple Music 的资料库与歌词来源可能使用不同字形，只转换检索用的文本。
+func simplifiedMusicText(_ text: String) -> String {
+    text.applyingTransform(StringTransform("Traditional-Simplified"), reverse: false) ?? text
+}
 // 苹果播放信息可能比歌词源多一个母带重制后缀。只处理独立的末尾标注，保留 Live、Remix 和重录等版本信息。
 func withoutRemasterSuffix(_ value: String) -> String {
     let label = #"(?:(?:19|20)\d{2}\s*)?(?:remaster(?:ed|ing)?|重[制製]版)(?:\s+(?:19|20)\d{2})?"#
@@ -111,10 +115,7 @@ private struct LyricCredits {
             self.title = title; self.artists = artists; self.album = album; hasFeaturedArtist = false
             return
         }
-        func simplified(_ text: String) -> String {
-            text.applyingTransform(StringTransform("Traditional-Simplified"), reverse: false) ?? text
-        }
-        var name = simplified(title), singers = artists.map(simplified)
+        var name = simplifiedMusicText(title), singers = artists.map(simplifiedMusicText)
         let originalTitle = name
         // Apple 常把客席歌手放在歌名里，网易云则列在歌手栏。只移动明确的署名，保留 Live、Remix 等版本。
         for credit in matches(#"[\[(（]\s*(?:feat(?:uring)?|ft)\.?\s+([^\])）]+)[\])）]"#, name) {
@@ -129,7 +130,7 @@ private struct LyricCredits {
         hasFeaturedArtist = name != originalTitle
         self.title = trimmed(name)
         self.artists = singers
-        self.album = simplified(album).replacingOccurrences(of: #"\s+-\s+(Single|EP)$"#, with: "", options: [.regularExpression, .caseInsensitive])
+        self.album = simplifiedMusicText(album).replacingOccurrences(of: #"\s+-\s+(Single|EP)$"#, with: "", options: [.regularExpression, .caseInsensitive])
     }
 }
 
