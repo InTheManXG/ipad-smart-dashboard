@@ -75,6 +75,9 @@ var staticFiles = map[string][2]string{
 	"/music-note.svg":  {"music-note.svg", "image/svg+xml"},
 	"/qq-music.png":    {"qq-music.png", "image/png"},
 	"/apple-music.png": {"apple-music.png", "image/png"},
+	// 沿用旧站点只读挂载的品牌图标，不把站点素材打入通用镜像。
+	"/codex-icon.png":    {"codex-icon.png", "image/png"},
+	"/netease-music.png": {"netease-music.png", "image/png"},
 }
 
 func reply(w http.ResponseWriter, status int, body []byte, kind string) {
@@ -152,7 +155,9 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// 只提供固定资源，不允许路径穿越或访问同目录的凭据。
 		if file, ok := staticFiles[r.URL.RequestURI()]; ok {
 			body, err := os.ReadFile(filepath.Join(s.root, "web", file[0]))
-			if err != nil {
+			if os.IsNotExist(err) {
+				reply(w, 404, []byte("Not found"), "text/plain")
+			} else if err != nil {
 				replyJSON(w, nil, err)
 			} else {
 				reply(w, 200, body, file[1])

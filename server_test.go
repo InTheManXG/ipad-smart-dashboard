@@ -348,7 +348,19 @@ func TestHTTPBodyAndStaticBoundaries(t *testing.T) {
 			t.Fatalf("%s route is invalid: %d bytes %#v", name, len(image.body), image.header)
 		}
 	}
-	for _, path := range []string{"/.display-token", "/../../server.py", "/%2e%2e/server.go", "/subscriptions.js"} {
+	// 旧站点可以沿用自己挂载的图标。未提供时正常返回 404，不能因此放开整个静态目录。
+	for _, name := range []string{"codex-icon.png", "netease-music.png"} {
+		f.call("GET", "/"+name, nil, nil, 404)
+		icon := []byte("site-specific-" + name)
+		if err := os.WriteFile(filepath.Join(f.root, "web", name), icon, 0644); err != nil {
+			t.Fatal(err)
+		}
+		image := f.call("GET", "/"+name, nil, nil, 200)
+		if !bytes.Equal(image.body, icon) || image.header.Get("Content-Type") != "image/png; charset=utf-8" {
+			t.Fatalf("旧站点图标未原样返回：%s", name)
+		}
+	}
+	for _, path := range []string{"/.display-token", "/../../server.py", "/%2e%2e/server.go", "/subscriptions.js", "/other.png"} {
 		f.call("GET", path, nil, nil, 404)
 	}
 	for _, body := range []string{"null", "[]", "1", "{}{}", `{"deviceId":NaN}`} {
