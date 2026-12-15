@@ -107,10 +107,14 @@ const pages = document.querySelector('.pages');
 const pageIds = ['console', 'home', 'music', 'company'];
 let currentPage = 'home';
 let pendingPage = null;
-let touchingPages = false, snapTimer;
+let pageTouch = null, snapTimer, snapTarget = null;
+const pageSnapStyle = pages.style.scrollSnapType;
 function visiblePageIds() { return pageIds.filter(id => !document.getElementById(id).hidden); }
 function showPage(id) {
   clearTimeout(snapTimer);
+  // 页面增减或旋转后，旧手势记录的起点和页宽都已失效。
+  clearPageTouch();
+  restoreSnap();
   const visible = visiblePageIds();
   currentPage = visible.includes(id) ? id : 'home';
   pages.scrollLeft = visible.indexOf(currentPage) * pages.clientWidth;
@@ -140,37 +144,113 @@ function trackPage() {
   if (currentPage !== 'home') pendingPage = null;
   return index * width;
 }
+function restoreSnap() {
+  snapTarget = null;
+  pages.style.scrollSnapType = pageSnapStyle;
+}
 function settlePage() {
   clearTimeout(snapTimer);
-  if (touchingPages) return;
+  if (pageTouch) return;
+  if (snapTarget !== null) {
+    // 平滑滚动被系统打断时，停稳后仍以松手时选中的页面为准。
+    if (Math.abs(pages.scrollLeft - snapTarget) >= 1) pages.scrollLeft = snapTarget;
+    restoreSnap();
+  }
   const left = trackPage();
   if (left === undefined || Math.abs(pages.scrollLeft - left) < 1) return;
+  scrollToPage(left);
+}
+function scrollToPage(left) {
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   pages.scrollTo({left, behavior:reduced ? 'auto' : 'smooth'});
 }
 function scheduleSnap() {
   // 原生吸附被打断时可能没有 scrollend，等最后一次惯性滚动结束再补齐。
   clearTimeout(snapTimer);
-  if (!touchingPages) snapTimer = setTimeout(settlePage, 180);
+  if (!pageTouch) snapTimer = setTimeout(settlePage, 180);
+}
+function clearPageTouch() {
+  if (!pageTouch) return;
+  const {target} = pageTouch;
+  target.removeEventListener('touchmove', movePageTouch);
+  target.removeEventListener('touchend', endPageTouch);
+  target.removeEventListener('touchcancel', endPageTouch);
+  pageTouch = null;
+}
+function movePageTouch(event) {
+  const touch = pageTouch;
+  if (event.touches.length !== 1) return;
+  const finger = event.touches[0];
+  const dx = touch.x - finger.clientX, dy = touch.y - finger.clientY;
+  if (!touch.horizontal) {
+    // 起手的轻微抖动仍按点击处理。一旦确定方向，本次拖动不再换轴。
+    if (Math.max(Math.abs(dx), Math.abs(dy)) < 8) return;
+    if (Math.abs(dy) >= Math.abs(dx)) {
+      // 长列表交给原生纵向滚动，不再拦截后续移动。短列表允许略偏竖向起手。
+      if (touch.canScrollY) touch.target.removeEventListener('touchmove', movePageTouch);
+      return;
+    }
+    touch.horizontal = true;
+    touch.time = event.timeStamp;
+    // 原生吸附会把逐帧写入的 scrollLeft 拉回原页，等翻页完成再恢复。
+    pages.style.scrollSnapType = 'none';
+  }
+  if (event.cancelable) event.preventDefault();
+  pages.scrollLeft = touch.left + dx;
 }
 function endPageTouch(event) {
-  if (event.targetTouches?.length) return;
-  event.currentTarget.removeEventListener('touchend', endPageTouch);
-  event.currentTarget.removeEventListener('touchcancel', endPageTouch);
-  touchingPages = event.touches.length > 0;
+  const touch = pageTouch;
+  clearPageTouch();
+  const width = pages.clientWidth;
+  if (!width) return restoreSnap();
+  if (touch.horizontal) {
+    const dx = touch.x - (event.changedTouches?.[0]?.clientX ?? touch.x);
+    const distance = Math.abs(dx);
+    // 大屏慢拖无需超过半屏。快甩从开始移动计时，按住等待的时间不影响速度。
+    const flick = distance >= 32 && distance >= (event.timeStamp - touch.time) * .4;
+    const turn = event.type === 'touchend' && (distance >= Math.min(128, width * .2) || flick);
+    const index = turn ? touch.index + Math.sign(dx) : Math.round(pages.scrollLeft / width);
+    snapTarget = Math.max(0, Math.min(visiblePageIds().length - 1, index)) * width;
+    if (event.cancelable) event.preventDefault();
+    scrollToPage(snapTarget);
+  }
   scheduleSnap();
 }
 pages.addEventListener('touchstart', event => {
-  touchingPages = true;
   clearTimeout(snapTimer);
-  // 轮询可能替换手指按住的任务行，直接在起始元素上接收松手和取消事件。
-  event.target.addEventListener('touchend', endPageTouch, {passive:true});
-  event.target.addEventListener('touchcancel', endPageTouch, {passive:true});
+  clearPageTouch();
+  if (event.touches.length !== 1 || !pages.clientWidth) {
+    // 多指交给系统缩放，不把第二根手指当作翻页起点。
+    restoreSnap();
+    scheduleSnap();
+    return;
+  }
+  const {target} = event, finger = event.touches[0];
+  const area = target.closest('#task-list, .dashboard-page');
+  const left = pages.scrollLeft;
+  // 连续反向滑动从上一次目标页算起，避免动画未过半时多退一页。
+  const index = Math.round((snapTarget ?? left) / pages.clientWidth);
+  if (snapTarget !== null) pages.scrollLeft = left;
+  pageTouch = {target, left, index, x:finger.clientX, y:finger.clientY,
+    canScrollY:area && area.scrollHeight > area.clientHeight};
+  // 任务轮询会替换按住的行，移动、松手和取消都要在原元素上监听。
+  target.addEventListener('touchmove', movePageTouch, {passive:false});
+  target.addEventListener('touchend', endPageTouch, {passive:false});
+  target.addEventListener('touchcancel', endPageTouch, {passive:true});
 }, {passive:true});
+// 只在手势处理就绪后限制原生横滑。嵌套滚动区各自决定触摸行为，保留纵向惯性与双指缩放。
+if ('ontouchstart' in window) {
+  for (const area of [pages, ...pages.querySelectorAll('.dashboard-page, #task-list')]) {
+    area.style.touchAction = 'pan-y pinch-zoom';
+  }
+}
 pages.addEventListener('scroll', () => {
   trackPage();
   scheduleSnap();
 }, {passive:true});
-pages.addEventListener('scrollend', settlePage);
+pages.addEventListener('scrollend', () => {
+  // 松手后可能先收到最后一次拖动的结束事件，不能打断已经启动的翻页。
+  if (snapTarget === null || Math.abs(pages.scrollLeft - snapTarget) < 1) settlePage();
+});
 // 旋转屏幕后按页定位，避免停留在两页之间。
 window.addEventListener('resize', () => showPage(currentPage));
