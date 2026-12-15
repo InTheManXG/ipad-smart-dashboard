@@ -66,14 +66,18 @@ function taskOverview(data) {
 function renderTaskLights(counts) {
   const lights = $('music-task-lights');
   if (!lights) return;
+  // 错误可与待确认等状态并存，只标记胶囊；快照失效时同步清除。
+  const hasError = counts?.error > 0;
+  lights.setAttribute('data-error', String(hasError));
   for (const state of ['running','done','waiting']) {
     const light = $('music-' + state), count = counts?.[state] || 0;
     light.setAttribute('data-lit', String(count > 0));
     const text = count > 1 ? String(count) : '';
     if (light.textContent !== text) light.textContent = text;
   }
+  const errorNote = hasError ? `，${counts.error} 个错误` : '';
   lights.setAttribute('aria-label', counts
-    ? `返回工作看板，${counts.running} 个进行中，${counts.done} 个完成未读，${counts.waiting} 个待确认`
+    ? `返回工作看板，${counts.running} 个进行中，${counts.done} 个完成未读，${counts.waiting} 个待确认${errorNote}`
     : '返回工作看板，任务状态暂不可用');
 }
 function taskDuration(seconds) {

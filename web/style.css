@@ -329,16 +329,19 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
   content:"";flex:none;width:.77em;height:.77em;border-radius:50%;background:currentColor;opacity:.2
 }
 .music-task-lights>[data-lit="true"]::before{color:var(--status-color);opacity:1}
-/* 只让灯芯呼吸，数字常亮，减少动态效果时三种颜色仍可区分。 */
+/* 灯芯与胶囊底板分别呼吸，数字常亮。减少动态效果时保留静态颜色。 */
 @keyframes task-light-breathe{0%,100%{opacity:.4;transform:scale(.86)}50%{opacity:1;transform:scale(1)}}
+@keyframes task-error-breathe{0%,100%{opacity:.5}50%{opacity:1}}
 @media(prefers-reduced-motion:no-preference){
   .music-task-lights>[data-lit="true"]:not(.done)::before{animation:task-light-breathe 1.8s ease-in-out infinite}
+  .music-task-lights[data-error="true"]::before{animation:task-error-breathe 3.2s ease-in-out infinite}
 }
 .music-page.apple-style .music-task-lights{
-  --running:#ffcf4c;--done:#60dc99;--waiting:#63afff;
+  --running:#ffcf4c;--done:#60dc99;--waiting:#63afff;--error:#ff837a;
   grid-column:2/5;grid-row:6;align-self:start;height:clamp(44px,5vh,64px)
 }
 .music-page.apple-style .music-task-lights::before{background:#ffffff12;box-shadow:inset 0 0 0 1px #ffffff0f}
+.music-page .music-task-lights[data-error="true"]::before{background:#ff4d4826;box-shadow:inset 0 0 0 1px var(--error)}
 /* 只读提示和操作错误不得遮住灯或播放控件。普通布局放在独立一行，矮横屏放到歌词下方。 */
 .music-page:not(.apple-style) #music-control-result{position:static;grid-column:1/-1;justify-self:center;transform:none;max-width:100%}
 @media(orientation:landscape) and (min-width:581px) and (max-height:630px){

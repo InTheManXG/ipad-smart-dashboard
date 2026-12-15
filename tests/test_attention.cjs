@@ -114,6 +114,7 @@ assert.equal(run("taskOverview({conversations:[{state:'running',unread:false}]})
 
 // 只读屏幕也需要看见状态。一个任务不标数字，无任务和失联均要熄灯并清掉旧数字。
 const player = page(), music = player.get('music');
+const capsule = player.get('music-task-lights');
 const lamps = target => ['running','done','waiting'].map(state => {
   const node = target.get('music-' + state);
   return [node['data-lit'],node.textContent];
@@ -122,14 +123,23 @@ const dark = ['false',''], lit = ['true',''];
 const display = (tasks, extra = {}) => player.run(`render(${JSON.stringify({conversationsAvailable:true,conversations:tasks,...extra})})`);
 display([]);
 assert.deepEqual(lamps(player),[dark,dark,dark]);
+assert.equal(capsule['data-error'],'false');
+display([{state:'error'},{state:'error'}]);
+assert.deepEqual(lamps(player),[dark,dark,dark],'对话错误只标记胶囊，不占用三盏灯');
+assert.equal(capsule['data-error'],'true');
+assert.match(capsule['aria-label'],/2 个错误/);
 display([{state:'running',unread:true},{state:'waiting'}]);
 assert.deepEqual(lamps(player),[lit,lit,lit]);
+assert.equal(capsule['data-error'],'false','所有错误解除后恢复普通胶囊');
+assert.doesNotMatch(capsule['aria-label'],/错误/);
 display([{state:'running',unread:true},{state:'running'},{state:'done'},{state:'waiting'},{state:'waiting'},{state:'error'}]);
 assert.deepEqual(lamps(player),Array(3).fill(['true','2']));
+assert.equal(capsule['data-error'],'true','同时有待确认任务也要独立显示错误');
 display([{state:'running'}]);
 assert.deepEqual(lamps(player),[lit,dark,dark]);
-display([{state:'running'}],{conversationsAvailable:false});
+display([{state:'running'},{state:'error'}],{conversationsAvailable:false});
 assert.deepEqual(lamps(player),[dark,dark,dark]);
+assert.equal(capsule['data-error'],'false','采集不可用时不显示过期错误');
 assert.match(player.get('music-task-lights')['aria-label'],/暂不可用/);
 
 // 首次打开全屏时状态可能先到。滑回看板后重现提醒，稍后处理不应让仍在等待的灯熄灭。
@@ -145,6 +155,8 @@ Object.assign(music,{hidden:false,clientWidth:1024,getBoundingClientRect:()=>({l
 display(batch,{...overflow,conversationCounts:{running:10,done:1,waiting:2,error:0}});
 assert.deepEqual(lamps(player),[['true','10'],lit,['true','2']]);
 assert.equal(player.get('attention-dialog').open,false);
+display(batch,{...overflow,conversationCounts:{running:9,done:1,waiting:2,error:1}});
+assert.equal(capsule['data-error'],'true','列表外的错误仍能触发提醒');
 music.getBoundingClientRect = () => ({left:1024});
 display(batch,overflow);
 assert.equal(player.get('attention-dialog').open,true);
@@ -209,9 +221,11 @@ context.document.hidden = false;
   assert.equal(get('connection').className,'connected');
   const success = context.fetch;
   context.fetch = async () => {throw new Error('offline');};
-  run("render({conversationsAvailable:true,conversations:[{state:'running'}]})");
+  run("render({conversationsAvailable:true,conversations:[{state:'running'},{state:'error'}]})");
+  assert.equal(get('music-task-lights')['data-error'],'true');
   await run('refresh()');
   assert.deepEqual(lamps({get}),[dark,dark,dark],'失联后不保留运行状态');
+  assert.equal(get('music-task-lights')['data-error'],'false','失联后清除错误提示');
   assert.equal(get('connection').className,'disconnected');
   context.fetch = success;
   await run('refresh()');
