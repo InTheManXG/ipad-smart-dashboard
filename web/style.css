@@ -371,7 +371,10 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
     /* 顶部状态区换行时先让出封面高度，保证进度条和按钮始终在卡片内。 */
     grid-template-rows:minmax(0,1fr) minmax(0,var(--cover)) var(--meta) var(--timeline) var(--controls) minmax(0,1fr)
   }
-  .music-priority.apple-style #music-cover{height:100%;width:auto;max-width:100%;aspect-ratio:1;justify-self:center}
+  /* iPad WebKit 会把百分比高度算成整张卡片的内容高度。让封面跟随所在网格行，再按正方形推算宽度。 */
+  .music-priority.apple-style #music-cover{
+    align-self:stretch;justify-self:center;height:auto;width:auto;min-height:0;min-width:0;max-width:100%;aspect-ratio:1
+  }
 }
 @media(orientation:portrait),(max-width:580px){
   .music-priority.apple-style>.music-panel{
