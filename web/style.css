@@ -227,7 +227,7 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
 @media(max-width:540px){.music-page .music-meta,.music-priority .music-meta{flex-direction:column;align-items:center;gap:2px}.music-page>.music-panel{padding:32px 12px 12px}.music-page .lyric-lines{--lyric-step:clamp(42px,8dvh,76px)}.music-page .lyric-line{font-size:30px}.music-priority .lyric-line{font-size:26px}}
 @media(max-height:560px){.home-page.music-priority{height:620px;grid-template-rows:auto minmax(210px,2fr) minmax(140px,1fr) auto;overflow:visible}.music-page .lyric-lines{--lyric-step:42px}.music-page>.music-panel{padding-top:24px}.music-page .lyric-line{font-size:28px}}
 
-/* 仅在 Mac 启用全屏样式时重排原播放器，使用同一套权限、进度和控制按钮。 */
+/* 两种 Apple Music 布局复用同一套歌词、进度和控制按钮。 */
 /* 背景延伸到主屏幕模式的状态栏下，前景内容仍避开安全区。 */
 .music-page.apple-style{position:relative;z-index:11;padding:0;background:#191a1e}
 .apple-style>.music-panel{
@@ -352,6 +352,41 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
   .apple-style #music-next{grid-column:5}
   .apple-style .music-panel>.music-meta{padding-right:0}
   .apple-style #music-replay{grid-column:6;grid-row:3;justify-self:center}
+}
+
+/* 音乐优先仍占首页上方的两份高度。安全区由首页处理，封面与控件按卡片可用高度收紧。 */
+.music-priority.apple-style{
+  /* 短屏允许上下滚动，避免歌词和任务列表被压到只剩标题。 */
+  height:100%;grid-template-rows:auto minmax(338px,2fr) minmax(190px,1fr) auto;overflow-y:auto
+}
+.music-priority.apple-style>.music-panel{
+  --meta:56px;--timeline:34px;--controls:46px;
+  padding:12px 4vw;border-radius:18px
+}
+.music-priority.apple-style .lyric-line{font-size:clamp(20px,min(2.65vw,4vh),48px);padding-block:1.5vh}
+@media(orientation:landscape) and (min-width:581px){
+  .music-priority.apple-style>.music-panel{
+    --cover:clamp(220px,min(25vw,calc(52vh - 168px)),360px);
+    padding-left:calc(24vw - var(--cover) / 2);
+    /* 顶部状态区换行时先让出封面高度，保证进度条和按钮始终在卡片内。 */
+    grid-template-rows:minmax(0,1fr) minmax(0,var(--cover)) var(--meta) var(--timeline) var(--controls) minmax(0,1fr)
+  }
+  .music-priority.apple-style #music-cover{height:100%;width:auto;max-width:100%;aspect-ratio:1;justify-self:center}
+}
+@media(orientation:portrait),(max-width:580px){
+  .music-priority.apple-style>.music-panel{
+    --cover:clamp(136px,min(27vw,19vh),244px);
+    padding-top:clamp(16px,2.5vh,36px);padding-inline:5vw;
+    grid-template-rows:minmax(48px,calc(var(--cover) - var(--timeline) - var(--controls))) var(--timeline) var(--controls) 1.5vh minmax(0,1fr)
+  }
+  .music-priority.apple-style .lyric-line{font-size:clamp(19px,4vw,40px);padding-block:1.1vh}
+}
+@media(max-width:480px){
+  /* 扣除首页和卡片的留白、12px 间距与四个 44px 按钮，窄屏优先缩小封面。 */
+  .music-priority.apple-style>.music-panel{
+    --cover:clamp(84px,calc(100vw - 236px),136px);padding-inline:16px;
+    grid-template-columns:var(--cover) 12px repeat(4,minmax(44px,1fr))
+  }
 }
 
 /* 类型分组保留 Mac 配置的组内顺序，整个图标入口可点击。 */

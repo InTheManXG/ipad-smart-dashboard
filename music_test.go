@@ -58,9 +58,21 @@ func TestMusicArtworkExchange(t *testing.T) {
 	if upload()["requestArtwork"] != song["trackId"] || read()["artwork"] != nil {
 		t.Fatal("切歌后保留了上一首封面")
 	}
-	song["artwork"], song["layout"] = art, "priority"
+	song["layout"] = "priority"
+	if upload()["requestArtwork"] != song["trackId"] || read()["appleStyleEnabled"] != true {
+		t.Fatal("音乐优先开启样式后应请求缺失的封面")
+	}
+	song["artwork"] = art
+	if upload()["requestArtwork"] != nil || read()["artwork"] != art || read()["layout"] != "priority" {
+		t.Fatal("音乐优先未保留封面或布局")
+	}
+	song["appleStyleEnabled"] = false
+	if upload()["requestArtwork"] != nil || read()["artwork"] != nil || read()["album"] != nil {
+		t.Fatal("音乐优先关闭样式必须清除封面和专辑")
+	}
+	song["layout"], song["appleStyleEnabled"] = "standard", true
 	if upload()["requestArtwork"] != nil || read()["artwork"] != nil || read()["appleStyleEnabled"] == true {
-		t.Fatal("非全屏布局保留了新样式")
+		t.Fatal("标准布局保留了新样式")
 	}
 	song["layout"], song["appleStyleEnabled"] = "full", false
 	if upload()["requestArtwork"] != nil || read()["artwork"] != nil {

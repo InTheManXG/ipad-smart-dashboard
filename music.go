@@ -38,7 +38,7 @@ func validateMusic(value any) (Object, error) {
 		if !ok {
 			return nil, fail(400, "invalid_request")
 		}
-		result["appleStyleEnabled"] = layout == "full" && flag
+		result["appleStyleEnabled"] = (layout == "full" || layout == "priority") && flag
 	}
 	for _, key := range []string{"enabled", "translationEnabled", "phoneticEnabled"} {
 		if raw, exists := input[key]; exists {
@@ -78,7 +78,7 @@ func validateMusic(value any) (Object, error) {
 		return nil, fail(400, "invalid_request")
 	}
 	result["trackId"] = trackID
-	// 只有启用新样式的全屏快照可以带封面，拒绝远程链接和超过原生缩略图上限的内容。
+	// 只有当前布局启用了 Apple Music 样式才可带封面，拒绝远程链接和过大的缩略图。
 	if result["appleStyleEnabled"] == true && result["enabled"] != false {
 		if raw, exists := input["album"]; exists {
 			album, ok := raw.(string)

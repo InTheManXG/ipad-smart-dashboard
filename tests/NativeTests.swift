@@ -999,18 +999,28 @@ import Darwin
         try check(configuredMusicLayout([:]) == "standard", "旧配置默认使用标准音乐布局")
         do {
             var settings: JSONObject = ["musicLayout": "full"]
-            try check(!configuredAppleMusicStyle(settings) && !configuredAppleMusicStyle(["musicAppleStyleEnabled": NSNumber(value: 1)]), "旧配置和异常值均不启用新样式")
+            try check(!configuredAppleMusicStyle(settings) && !configuredAppleMusicStyle(["musicLayout": "full", "musicAppleStyleEnabled": NSNumber(value: 1)]), "旧配置和异常值均不启用新样式")
             try updateMusicLayout(&settings, ["layout": "full", "appleStyleEnabled": true])
             for layout in ["standard", "priority", "full"] {
                 try updateMusicLayout(&settings, ["layout": layout])
-                try check(configuredAppleMusicStyle(try jsonObject(jsonData(settings))), "切换布局和重新读取配置保留偏好")
+                let restored = try jsonObject(jsonData(settings))
+                try check(configuredAppleMusicStyle(restored) == (layout == "full"), "旧版全屏开关不能替音乐优先开启样式")
+                try check(configuredAppleMusicStyle(restored, for: "full"), "切换布局后仍能读回全屏偏好")
             }
             for invalid in [1, "true", NSNull()] as [Any] {
-                try rejects("样式严格校验布尔值") { try updateMusicLayout(&settings, ["layout": "full", "appleStyleEnabled": invalid]) }
+                for layout in ["priority", "full"] {
+                    try rejects("样式严格校验布尔值") { try updateMusicLayout(&settings, ["layout": layout, "appleStyleEnabled": invalid]) }
+                }
             }
-            try rejects("其他布局不能写样式") { try updateMusicLayout(&settings, ["layout": "priority", "appleStyleEnabled": false]) }
+            try rejects("标准布局不能写样式") { try updateMusicLayout(&settings, ["layout": "standard", "appleStyleEnabled": true]) }
+            try updateMusicLayout(&settings, ["layout": "priority", "appleStyleEnabled": true])
+            try check(configuredAppleMusicStyle(settings) && configuredAppleMusicStyle(settings, for: "full"), "两个样式可以同时记为开启")
             try updateMusicLayout(&settings, ["layout": "full", "appleStyleEnabled": false])
-            try check(!configuredAppleMusicStyle(settings), "全屏样式可以关闭")
+            try check(!configuredAppleMusicStyle(settings) && configuredAppleMusicStyle(settings, for: "priority"), "关闭全屏样式不影响音乐优先")
+            try updateMusicLayout(&settings, ["layout": "priority"])
+            try check(configuredAppleMusicStyle(try jsonObject(jsonData(settings))), "重启后使用当前布局的样式")
+            try updateMusicLayout(&settings, ["layout": "priority", "appleStyleEnabled": false])
+            try check(!configuredAppleMusicStyle(settings), "音乐优先样式可以独立关闭")
             let url = "https://is1-ssl.mzstatic.com/image/thumb/sample/100x100bb.jpg"
             let match: JSONObject = ["title":"测试","album":"原专辑","artist":"歌手","duration":100]
             var row: JSONObject = ["trackName":"測試","collectionName":"原專輯","artistName":"歌手","trackTimeMillis":100240,"artworkUrl100":url]
@@ -1032,10 +1042,12 @@ import Darwin
             let a: JSONObject = ["state":"ready", "trackId":"a"], b: JSONObject = ["state":"ready", "trackId":"b"]
             player.setLayout("full")
             player.update(a)
-            player.setLayout("priority", appleStyle: true)
+            player.setLayout("priority")
             player.update(a)
-            try check(player.snapshot()["appleStyleEnabled"] as? Bool == false && started.wait(timeout: .now() + 0.02) == .timedOut, "原全屏及非全屏布局不取图")
-            player.setLayout("full", appleStyle: true)
+            player.setLayout("standard", appleStyle: true)
+            player.update(a)
+            try check(player.snapshot()["appleStyleEnabled"] as? Bool == false && started.wait(timeout: .now() + 0.02) == .timedOut, "标准布局和未开启样式时不取图")
+            player.setLayout("priority", appleStyle: true)
             player.update(a)
             try check(started.wait(timeout: .now() + 2) == .success, "仅主动启用后加载封面")
             player.update(b)
@@ -1050,7 +1062,9 @@ import Darwin
             try check(player.snapshot()["artwork"] as? String == "b" && player.snapshot(knownArtwork:"b")["artwork"] == nil, "同一网页不重复下载封面")
             try check(player.publication(requestedArtwork:nil)["artwork"] == nil && player.publication(requestedArtwork:"a")["artwork"] == nil &&
                       player.publication(requestedArtwork:"b")["artwork"] as? String == "b", "中继只可索取当前曲目的封面")
-            player.setLayout("full")
+            player.setLayout("full", appleStyle: true)
+            try check(player.snapshot()["artwork"] as? String == "b", "两种样式切换复用同曲封面")
+            player.setLayout("priority")
             try check(player.snapshot()["artwork"] == nil && player.snapshot()["appleStyleEnabled"] as? Bool == false, "关闭样式立即清空图片")
         }
         try check(configuredMusicLayout(["musicLayout": "future"]) == "standard", "未知配置布局安全回退")

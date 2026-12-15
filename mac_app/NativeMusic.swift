@@ -423,7 +423,7 @@ final class NativeMusic {
     func setLayout(_ next: String, appleStyle: Bool = false) {
         lock.lock(); defer { lock.unlock() }
         layout = (try? validatedMusicLayout(next)) ?? "standard"
-        self.appleStyle = layout == "full" && appleStyle
+        self.appleStyle = appleMusicStyleKey(for: layout) != nil && appleStyle
         if !self.appleStyle { artworkID = nil; artwork = nil }
     }
     func setLyricOptions(translation: Bool, phonetic: Bool) { lock.lock(); translationEnabled = translation; phoneticEnabled = phonetic; lock.unlock() }

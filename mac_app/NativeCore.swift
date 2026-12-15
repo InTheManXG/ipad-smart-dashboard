@@ -145,7 +145,7 @@ func writeJSON(_ value: Any, _ url: URL) throws {
 }
 func configuration() throws -> JSONObject {
     if !FileManager.default.fileExists(atPath: NativePaths.config.path) {
-        return ["publicURL": "", "musicEnabled": false, "musicLayout": "standard", "musicAppleStyleEnabled": false, "musicTranslationEnabled": false, "musicPhoneticEnabled": false, "dashboardEnabled": false, "musicLogin": false]
+        return ["publicURL": "", "musicEnabled": false, "musicLayout": "standard", "musicAppleStyleEnabled": false, "musicPriorityAppleStyleEnabled": false, "musicTranslationEnabled": false, "musicPhoneticEnabled": false, "dashboardEnabled": false, "musicLogin": false]
     }
     return try readJSON(NativePaths.config)
 }
@@ -159,18 +159,27 @@ func validatedMusicLayout(_ value: Any?) throws -> String {
 func configuredMusicLayout(_ config: JSONObject) -> String {
     (try? validatedMusicLayout(config["musicLayout"])) ?? "standard"
 }
-func configuredAppleMusicStyle(_ config: JSONObject) -> Bool {
-    guard let flag = config["musicAppleStyleEnabled"] as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else { return false }
+// 原来的开关只属于全屏，升级时不能顺带开启音乐优先的封面采集。
+func appleMusicStyleKey(for layout: String) -> String? {
+    switch layout {
+    case "full": return "musicAppleStyleEnabled"
+    case "priority": return "musicPriorityAppleStyleEnabled"
+    default: return nil
+    }
+}
+func configuredAppleMusicStyle(_ config: JSONObject, for layout: String? = nil) -> Bool {
+    guard let key = appleMusicStyleKey(for: layout ?? configuredMusicLayout(config)),
+          let flag = config[key] as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else { return false }
     return flag.boolValue
 }
 func updateMusicLayout(_ config: inout JSONObject, _ value: JSONObject) throws {
     let layout = try validatedMusicLayout(value["layout"])
-    // 布局切换和旧客户端都不传样式，保留上次的全屏偏好。拒绝把数字 1 当作开启授权。
+    // 只切换布局时不写样式，保留各自的选择。拒绝把数字 1 当作开启授权。
     if let flag = value["appleStyleEnabled"] {
-        guard layout == "full", let enabled = flag as? NSNumber, CFGetTypeID(enabled) == CFBooleanGetTypeID() else {
-            throw ControlError("全屏音乐样式设置不正确")
+        guard let key = appleMusicStyleKey(for: layout), let enabled = flag as? NSNumber, CFGetTypeID(enabled) == CFBooleanGetTypeID() else {
+            throw ControlError("音乐样式设置不正确")
         }
-        config["musicAppleStyleEnabled"] = enabled.boolValue
+        config[key] = enabled.boolValue
     }
     config["musicLayout"] = layout
 }

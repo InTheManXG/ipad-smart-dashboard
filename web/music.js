@@ -18,15 +18,18 @@ const musicSourceIcons = new Map([
 function applyMusicLayout(visible, layout, enabled) {
   const mode = ['priority', 'full'].includes(layout) ? layout : 'standard';
   const full = visible && mode === 'full';
-  appleStyle = full && enabled === true;
+  const priority = visible && mode === 'priority';
+  appleStyle = (full || priority) && enabled === true;
   const key = `${visible}:${mode}:${appleStyle}`;
   if (key === musicLayoutKey) return;
   musicLayoutKey = key;
   lastLyricFrame = null;
   const home = musicNode('home'), page = musicNode('music'), panel = musicNode('music-panel');
-  page.classList.toggle('apple-style', appleStyle);
+  // 两种布局复用播放器，只给当前容器加样式，避免切回首页时残留全屏状态。
+  page.classList.toggle('apple-style', full && appleStyle);
+  home.classList.toggle('apple-style', priority && appleStyle);
   home.classList.toggle('music-hidden', !visible || full);
-  home.classList.toggle('music-priority', visible && mode === 'priority');
+  home.classList.toggle('music-priority', priority);
   home.classList.toggle('music-full', full);
   panel.hidden = !visible;
   page.hidden = !full;

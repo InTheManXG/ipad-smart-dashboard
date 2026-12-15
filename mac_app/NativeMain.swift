@@ -41,7 +41,8 @@ func nativeDispatch(_ value: JSONObject) throws -> JSONObject {
     }
     if action == "status" {
         var status: JSONObject = ["musicEnabled": config["musicEnabled"] as? Bool ?? true, "musicLayout": configuredMusicLayout(config), "publicURL": publicAddress(config), "dashboard": "已停止", "music": "已停止", "musicLogin": config["musicLogin"] as? Bool ?? true,
-                                  "musicAppleStyleEnabled": configuredAppleMusicStyle(config),
+                                  "musicAppleStyleEnabled": configuredAppleMusicStyle(config, for: "full"),
+                                  "musicPriorityAppleStyleEnabled": configuredAppleMusicStyle(config, for: "priority"),
                                   "musicTranslationEnabled": config["musicTranslationEnabled"] as? Bool ?? false, "musicPhoneticEnabled": config["musicPhoneticEnabled"] as? Bool ?? false,
                                   "appLogin": FileManager.default.fileExists(atPath: NativePaths.agents.appendingPathComponent("com.iamxg.ipad-control.plist").path)]
         if let runtime = try? readJSON(NativePaths.data.appendingPathComponent("runtime.json")), Date().timeIntervalSince1970 - (number(runtime["updatedAt"]) ?? 0) < 8, serviceLoaded() {

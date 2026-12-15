@@ -29,6 +29,7 @@ struct PairedScreen: Identifiable {
     @Published var musicEnabled = false
     @Published var musicLayout = "standard"
     @Published var musicAppleStyleEnabled = false
+    @Published var musicPriorityAppleStyleEnabled = false
     @Published var musicTranslationEnabled = false
     @Published var musicPhoneticEnabled = false
     @Published var musicLogin = false
@@ -94,6 +95,7 @@ struct PairedScreen: Identifiable {
             self.musicEnabled = result["musicEnabled"] as? Bool ?? false
             self.musicLayout = result["musicLayout"] as? String ?? "standard"
             self.musicAppleStyleEnabled = result["musicAppleStyleEnabled"] as? Bool ?? false
+            self.musicPriorityAppleStyleEnabled = result["musicPriorityAppleStyleEnabled"] as? Bool ?? false
             self.musicTranslationEnabled = result["musicTranslationEnabled"] as? Bool ?? false
             self.musicPhoneticEnabled = result["musicPhoneticEnabled"] as? Bool ?? false
             self.musicLogin = result["musicLogin"] as? Bool ?? false
@@ -125,9 +127,11 @@ struct PairedScreen: Identifiable {
         }
     }
 
-    func setAppleMusicStyle(_ enabled: Bool) async {
-        await perform(["action": "music-layout", "layout": "full", "appleStyleEnabled": enabled], success: "全屏音乐样式已更新") { _ in
-            self.musicAppleStyleEnabled = enabled
+    func setAppleMusicStyle(_ enabled: Bool, for layout: String) async {
+        guard layout == musicLayout else { return }
+        await perform(["action": "music-layout", "layout": layout, "appleStyleEnabled": enabled], success: "音乐样式已更新") { _ in
+            if layout == "priority" { self.musicPriorityAppleStyleEnabled = enabled }
+            else { self.musicAppleStyleEnabled = enabled }
         }
     }
 
@@ -321,11 +325,14 @@ struct ControlView: View {
                         .font(.callout).foregroundStyle(.secondary)
                     Text("布局统一应用到所有已配对网页；关闭音乐同步时仅显示任务，保留所选布局。")
                         .font(.caption).foregroundStyle(.secondary)
-                    if model.musicLayout == "full" {
-                        Toggle("Apple Music 样式", isOn: Binding(get: { model.musicAppleStyleEnabled }, set: { enabled in
-                            Task { await model.setAppleMusicStyle(enabled) }
+                    if model.musicLayout == "full" || model.musicLayout == "priority" {
+                        let layout = model.musicLayout
+                        Toggle("Apple Music 样式", isOn: Binding(get: {
+                            layout == "priority" ? model.musicPriorityAppleStyleEnabled : model.musicAppleStyleEnabled
+                        }, set: { enabled in
+                            Task { await model.setAppleMusicStyle(enabled, for: layout) }
                         })).toggleStyle(.switch)
-                        Text("所有播放器都可使用。背景随专辑封面变色，找不到封面时显示播放器图标。")
+                        Text("音乐优先和全屏音乐分别记住这个开关。所有播放器都可使用，背景随专辑封面变色，缺少封面时显示播放器图标。")
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                     Divider()
