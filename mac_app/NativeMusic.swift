@@ -536,7 +536,9 @@ final class NativeMusic {
                 try send(["send", "0"])
             }
             let sent = ProcessInfo.processInfo.systemUptime
-            let until = min(deadline, sent + 2)
+            // Apple Music 暂停时跨段定位可能要重新缓冲，系统进度比播放器界面更新得晚。
+            // 只延长定位回读，命中就返回，不重发指令，也不超过中继的有效期。
+            let until = min(deadline, sent + (seek ? 5 : 2))
             while ProcessInfo.processInfo.systemUptime < until {
                 let current = try read(), same = current["trackId"] as? String == track
                 if seek, let target {

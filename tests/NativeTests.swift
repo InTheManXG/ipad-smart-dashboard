@@ -1036,6 +1036,13 @@ import Darwin
             try check(seek("seek", 2.345678, request: "once") && commands == [["seek", "2345678"]] &&
                       player.snapshot()["playing"] as? Bool == false, "拖动保留暂停，秒数转换为微秒")
             try check(seek("seek", 2.345678, request: "once") && commands.count == 1, "定位回执重试不再次跳转")
+            // 暂停拖动遇到缓冲时，系统媒体信息仍会短暂返回旧位置。
+            var sentAt = 0.0
+            let delayed = player.control(["action": "seek", "trackId": id, "position": 42.5], read: {
+                if sentAt > 0 && ProcessInfo.processInfo.systemUptime - sentAt > 2.1 { song["position"] = 42.5 }
+                return song
+            }, send: { args in commands.append(args); sentAt = ProcessInfo.processInfo.systemUptime })
+            try check(delayed["ok"] as? Bool == true && commands.count == 2, "暂停定位超过两秒仍能确认，期间只发送一次")
             player.setLayout("full", appleStyle: true)
             commands.removeAll()
             try check(seek("seekPlay", 16.877) && commands == [["seek", "16877000"], ["send", "0"]], "点歌词定位并开始播放")
