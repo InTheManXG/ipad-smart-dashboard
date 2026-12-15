@@ -302,8 +302,10 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
 .apple-style .lyric-line[data-distance="1"]{opacity:.56;filter:blur(2.4px)}
 .apple-style .lyric-line.active{opacity:1;filter:none}
 @media(prefers-reduced-motion:no-preference){
-  .apple-style #lyric-track.smooth{transition:transform .58s cubic-bezier(.25,.75,.22,1)}
-  .apple-style #lyric-track.smooth .lyric-line{transition:filter .4s,opacity .4s}
+  /* 整列先定位，逐行移动由播放器接管。焦点比位移更早交给新句。 */
+  .apple-style #lyric-track.smooth{transition:none}
+  .apple-style #lyric-track.smooth .lyric-line{transition:filter .22s ease,opacity .32s ease}
+  .apple-style #lyric-track.smooth .lyric-line.active{transition:filter .13s ease-out,opacity .16s ease-out}
 }
 @media(max-aspect-ratio:7/5){
   .apple-style>.music-panel{--cover:33vw}

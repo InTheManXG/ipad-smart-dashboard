@@ -75,6 +75,58 @@ const song = {state:'ready',enabled:true,layout:'full',trackId:'a'.repeat(64),ti
   show(null);
   assert.equal(cover.src,undefined,'取消配对必须移除图片数据');
 }
+// 用不同的行高模拟原文、双语和换行歌词，核对换句时的起点、次序和中断行为。
+{
+  const track = nodes.get('lyric-track'), motions = [];
+  const lines = Array.from({length:16}, (_, i) => ({time:i * 2, text:'原文' + i, phonetic:'注音'}));
+  lines[12].time = 22.4;
+  const styled = {...song,lines,appleStyleEnabled:true,phoneticEnabled:true};
+  const draw = (position, options={}) => {
+    const value = {...styled,position,...options};
+    context.renderLyrics(value,frame(value));
+  };
+  let reduced = false;
+  context.window.matchMedia = () => ({matches:reduced});
+  context.applyMusicLayout(true,'full',true);
+  draw(7.9);
+  let top = 0;
+  for (const line of track.children) {
+    line.offsetTop = top;
+    line.offsetHeight = top % 3 === 0 ? 88 : 104;
+    top += line.offsetHeight;
+    line.getBoundingClientRect = () => ({top:line.offsetTop + parseFloat(track.style.transform.slice(11))});
+    line.animate = (keys,options) => {
+      const task = {line,keys,options,cancel(){this.cancelled=true;}};
+      motions.push(task);
+      return task;
+    };
+  }
+  draw(4); draw(7.9); draw(8.01);
+  assert.equal(motions.length,8,'只移动前后两帧可见的歌词行');
+  const current = motions.find(m => m.line === track.children[5]);
+  const delta = (track.children[4].offsetHeight + track.children[5].offsetHeight) / 2;
+  assert.equal(current.keys[0].transform,`translateY(${delta}px)`,'从原来的显示位置衔接');
+  assert.equal(current.line.children.length,2,'原文和发音同一组移动');
+  assert.deepEqual(motions.slice(2).map(m=>m.options.delay),[0,60,120,180,240,300],'按画面顺序错开起步');
+  assert.equal(current.options.fill,'backwards','延迟期间保持起点');
+  draw(8.02);
+  assert.equal(motions.length,8,'轮询不重启动画');
+  assert.ok(!current.cancelled);
+  draw(16);
+  assert.ok(motions.every(m=>m.cancelled),'跳转时取消未结束的动画');
+  reduced = true;
+  draw(17.9); draw(18.01);
+  assert.equal(motions.length,8,'减少动态效果时直接定位');
+  reduced = false;
+  draw(19.9); draw(20.01,{playing:false});
+  assert.equal(motions.length,8,'暂停拖动时直接定位');
+  motions.length = 0;
+  draw(21.9); draw(22.01);
+  assert.ok(motions.length>0 && motions.every(m=>m.options.duration + m.options.delay <= 390.01),'密集短句在下次换句前落稳');
+  context.applyMusicLayout(true,'full',false);
+  draw(22.02,{appleStyleEnabled:false});
+  assert.ok(motions.every(m=>m.cancelled),'切换回原布局不能残留逐行位移');
+}
 assert.equal(frame(song).current,'前奏');
 assert.equal(frame(song,3).current,'第一句');
 assert.equal(frame(song,5).current,'第二句');
