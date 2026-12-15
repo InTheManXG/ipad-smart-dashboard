@@ -229,6 +229,43 @@ func TestMusicProgressAndOfflineLayout(t *testing.T) {
 	}
 }
 
+func TestMusicSeek(t *testing.T) {
+	m := NewMusic()
+	song := musicTestSnapshot()
+	song["layout"], song["appleStyleEnabled"] = "full", true
+	seek := Object{"action": "seek", "trackId": song["trackId"], "position": 10.5}
+	if err := m.Put(song); err != nil {
+		t.Fatal(err)
+	}
+	if reply, err := m.Control(seek); err != nil || reply["ok"] != false {
+		t.Fatal("旧版设备不能定位")
+	}
+	song["seekSupported"] = true
+	if err := m.Put(song); err != nil {
+		t.Fatal(err)
+	}
+	for _, invalid := range []any{nil, true, "1", -1, math.NaN(), math.Inf(1), 86400} {
+		seek["position"] = invalid
+		if _, err := m.Control(seek); err == nil {
+			t.Fatalf("非法位置被接受 %v", invalid)
+		}
+	}
+	seek["position"] = song["duration"]
+	if reply, err := m.Control(seek); err != nil || reply["ok"] != false {
+		t.Fatal("不允许定位到下一首")
+	}
+	seek["position"] = 0
+	done := make(chan Object, 1)
+	go func() { result, _ := m.Control(seek); done <- result }()
+	cmd := m.PendingControl(time.Second)
+	if cmd["position"] != 0.0 || cmd["action"] != "seek" {
+		t.Fatal("定位到开头时不能丢失零值")
+	}
+	if err := m.Acknowledge(Object{"requestId": cmd["requestId"], "ok": true}); err != nil || (<-done)["ok"] != true {
+		t.Fatal("定位回执未送达")
+	}
+}
+
 func TestMusicCommandDeliveryAndAcknowledgement(t *testing.T) {
 	m := NewMusic()
 	if err := m.Put(musicTestSnapshot()); err != nil {

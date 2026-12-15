@@ -1010,6 +1010,42 @@ import Darwin
         let repaired = afterKick.complete(afterKick.current(now: 2075), userAgent: "重新配对", now: 2076).1["token"] as! String
         try check(afterKick.authorized(repaired, now: 2077) && !afterKick.authorized(firstWeb, now: 2077), "重新配对只授予新令牌权限")
         try check(try reopened.list(now: 2001 + 31 * 86400).isEmpty, "列表清理过期网页")
+        do {
+            // 用可回读的媒体夹具验证定位命令，测试不能跳动用户正在听的歌曲。
+            let player = NativeMusic(lookupLyrics: { _ in [] }, lookupArtwork: { _, _ in nil })
+            let id = String(repeating: "a", count: 64)
+            var song: JSONObject = ["state": "ready", "trackId": id, "duration": 120.0, "position": 1.0, "playing": false]
+            var commands = [[String]]()
+            func seek(_ action: String, _ position: Any, request: String = UUID().uuidString, switchSong: Bool = false) -> Bool {
+                let result = player.control(["action": action, "trackId": id, "position": position, "requestId": request],
+                    read: { song }, send: { args in
+                        commands.append(args)
+                        if args[0] == "seek" { song["position"] = Double(args[1])! / 1_000_000 }
+                        if args == ["send", "0"] { song["playing"] = true }
+                        if switchSong { song["trackId"] = String(repeating: "b", count: 64) }
+                    })
+                return result["ok"] as? Bool == true
+            }
+            player.update(song)
+            try check(player.snapshot()["seekSupported"] == nil && !seek("seek", 1), "未启用苹果样式不发送进度命令")
+            player.setLayout("priority", appleStyle: true)
+            try check(player.snapshot()["seekSupported"] as? Bool == true, "音乐优先上报定位能力")
+            for position in [true, "2", -1, 120, 200, Double.nan, Double.infinity, NSNull()] as [Any] {
+                try check(!seek("seek", position) && commands.isEmpty, "非法位置不能发送给播放器")
+            }
+            try check(seek("seek", 2.345678, request: "once") && commands == [["seek", "2345678"]] &&
+                      player.snapshot()["playing"] as? Bool == false, "拖动保留暂停，秒数转换为微秒")
+            try check(seek("seek", 2.345678, request: "once") && commands.count == 1, "定位回执重试不再次跳转")
+            player.setLayout("full", appleStyle: true)
+            commands.removeAll()
+            try check(seek("seekPlay", 16.877) && commands == [["seek", "16877000"], ["send", "0"]], "点歌词定位并开始播放")
+            commands.removeAll()
+            try check(seek("seekPlay", 0) && commands == [["seek", "0"]], "播放中点句只需一次定位")
+            commands.removeAll()
+            song["playing"] = false
+            try check(!seek("seekPlay", 5, switchSong: true) && commands == [["seek", "5000000"]], "已切歌时不能继续启动播放")
+            try check(!seek("seek", 4) && commands.count == 1, "旧曲目的定位不能操作新曲目")
+        }
         let disabledMusic = NativeMusic()
         try check(disabledMusic.snapshot()["translationEnabled"] as? Bool == false && disabledMusic.snapshot()["phoneticEnabled"] as? Bool == false, "旧配置默认关闭翻译与注音")
         for translation in [false, true] {

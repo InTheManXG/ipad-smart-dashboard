@@ -1,4 +1,7 @@
 const musicNode = id => document.getElementById(id);
+const lyricViewport = musicNode('lyric-viewport'), seekBar = musicNode('music-seek');
+let browsingLyrics = false, followTimer, lyricPointer = null, seekPreview = null;
+let lyricButtons = false;
 let musicSnapshot = null, musicReceived = 0, musicBusy = false;
 let lyricKey = '', renderedSnapshot = null, lastLyricFrame = null, lyricCenter = 0;
 const lyricAnimations = [];
@@ -23,6 +26,8 @@ function applyMusicLayout(visible, layout, enabled) {
   const key = `${visible}:${mode}:${appleStyle}`;
   if (key === musicLayoutKey) return;
   musicLayoutKey = key;
+  resetMusicGestures();
+  lyricViewport.scrollTop = 0;
   lastLyricFrame = null;
   const home = musicNode('home'), page = musicNode('music'), panel = musicNode('music-panel');
   // 两种布局复用播放器，只给当前容器加样式，避免切回首页时残留全屏状态。
@@ -69,11 +74,11 @@ function renderArtwork(snapshot, frame) {
   show(src, valid);
 }
 
-function lyricFrame(snapshot, elapsed) {
+function lyricFrame(snapshot, elapsed, preview) {
   if (!snapshot || elapsed > 8 || snapshot.state === 'offline') return {title:'等待音乐连接', artist:'Mac 上的音乐同步暂未连接', state:'未连接', current:'♪'};
   if (snapshot.state === 'idle') return {title:'等待音乐响起', artist:'在 Mac 上播放音乐，歌词会出现在这里', state:'未播放', current:'♪'};
   if (snapshot.state !== 'ready') return {title:'暂时无法读取音乐', artist:'正在尝试恢复播放信息', state:'连接异常', current:'♪'};
-  const position = Math.min(snapshot.duration, snapshot.position + (snapshot.playing ? Math.max(0, elapsed) : 0));
+  const position = preview ?? Math.min(snapshot.duration, snapshot.position + (snapshot.playing ? Math.max(0, elapsed) : 0));
   const frame = {title:snapshot.title, artist:snapshot.artist, source:snapshot.source, state:snapshot.playing ? '播放中' : '已暂停', position, duration:snapshot.duration};
   if (snapshot.lyricsState !== 'ready') return {...frame, current:{loading:'正在寻找歌词…', missing:'暂无匹配的时间轴歌词', error:'歌词获取失败，稍后重试'}[snapshot.lyricsState] || '暂无歌词'};
   const lines = snapshot.lines || [];
@@ -118,17 +123,18 @@ function animateLyricRows(rows, distance, remaining) {
   });
 }
 
-function renderLyrics(snapshot, frame) {
+function renderLyrics(snapshot, frame, interactive = false) {
   const track = musicNode('lyric-track');
   const timed = Number.isInteger(frame.index);
   let key = lyricKey;
   if (snapshot !== renderedSnapshot || !timed) {
-    key = timed ? JSON.stringify([snapshot.title, snapshot.artist, snapshot.source, snapshot.duration, snapshot.lines,
+    key = timed ? JSON.stringify([snapshot.trackId, snapshot.title, snapshot.artist, snapshot.source, snapshot.duration, snapshot.lines,
       snapshot.translationEnabled === true, snapshot.phoneticEnabled === true]) : frame.current;
   }
   const changed = key !== lyricKey;
   const active = timed ? frame.index + 1 : 0;
   if (changed) {
+    stopBrowsing();
     const lines = timed ? [{text:'前奏'}, ...snapshot.lines] : [{text:frame.current}];
     let hasDetails = false;
     track.replaceChildren(...lines.map(line => {
@@ -153,8 +159,25 @@ function renderLyrics(snapshot, frame) {
     }));
     track.dataset.details = String(hasDetails);
   }
+  // 复用原有歌词节点。前奏、间奏占位和超出本曲的时间戳没有可点播的歌词。
+  const buttons = interactive && timed;
+  if (changed || buttons !== lyricButtons) {
+    lyricButtons = buttons;
+    for (let i = 1; i < track.children.length; i++) {
+      const line = track.children[i], item = snapshot.lines[i - 1];
+      if (buttons && item.text.trim() && item.time >= 0 && item.time < snapshot.duration) {
+        line.dataset.time = String(item.time);
+        line.setAttribute('role', 'button');
+        line.tabIndex = 0;
+      } else if (line.dataset.time !== undefined) {
+        delete line.dataset.time;
+        line.removeAttribute('role');
+        line.removeAttribute('tabindex');
+      }
+    }
+  }
   // 同一首歌自然前进时移动现有歌词；切歌、跳转和断线立即定位，避免扫过无关句子。
-  const smooth = !changed && timed && lastLyricFrame &&
+  const smooth = !changed && timed && !seekPreview && lastLyricFrame &&
     frame.index >= lastLyricFrame.index && frame.index <= lastLyricFrame.index + 1 &&
     Math.abs(frame.position - lastLyricFrame.position) <= 2.5;
   const motionClass = smooth ? 'smooth' : '';
@@ -163,7 +186,7 @@ function renderLyrics(snapshot, frame) {
   const reposition = changed || activeChanged || !lastLyricFrame;
   let origins;
   if (reposition) {
-    if (appleStyle && smooth && activeChanged && snapshot.playing && frame.position - lastLyricFrame.position < .6) {
+    if (appleStyle && !browsingLyrics && smooth && activeChanged && snapshot.playing && frame.position - lastLyricFrame.position < .6) {
       origins = lyricOrigins(track, active);
     }
     // 拖动、切歌、旋转、切换样式时立即定位，不能留下上一句尚未开始的延时动画。
@@ -186,7 +209,11 @@ function renderLyrics(snapshot, frame) {
     if (reposition) {
       const current = track.children[active];
       const center = current.offsetTop + current.offsetHeight / 2;
-      track.style.transform = `translateY(${-center}px)`;
+      if (appleStyle) {
+        // 使用同一条原生滚动轴，手动浏览时只更新高亮，不抢走滚动位置。
+        track.style.transform = '';
+        if (!browsingLyrics) lyricViewport.scrollTop = center;
+      } else track.style.transform = `translateY(${-center}px)`;
       if (origins?.length) animateLyricRows(origins, center - lyricCenter, (snapshot.lines[active]?.time ?? Infinity) - frame.position);
       lyricCenter = center;
     }
@@ -198,7 +225,11 @@ function renderMusic() {
   // 未配置或已停用时不占位；启用但暂时未播放仍保留音乐区域。
   const visible = !!musicSnapshot && (musicSnapshot.enabled === true || (musicSnapshot.enabled !== false && musicSnapshot.state !== 'offline'));
   applyMusicLayout(visible, musicSnapshot?.layout, musicSnapshot?.appleStyleEnabled);
-  const frame = lyricFrame(musicSnapshot, (performance.now() - musicReceived) / 1000);
+  const elapsed = (performance.now() - musicReceived) / 1000;
+  const interactive = appleStyle && musicControlAllowed && musicSnapshot?.seekSupported === true &&
+    musicSnapshot.state === 'ready' && !!musicSnapshot.trackId && musicSnapshot.duration > 0 && elapsed <= 8;
+  if (seekPreview && (!interactive || seekPreview.trackId !== musicSnapshot.trackId)) clearSeek();
+  const frame = lyricFrame(musicSnapshot, elapsed, seekPreview?.position);
   if (musicSnapshot !== renderedSnapshot || !lastLyricFrame || frame.state !== lastLyricFrame.state) renderArtwork(musicSnapshot, frame);
   // 仅按已知来源选本地图标，切换播放器和断线时不残留上一来源的标识。
   const sourceLogo = musicNode('music-source-logo');
@@ -222,6 +253,18 @@ function renderMusic() {
   // 播放中通常只有进度变化，避免逐帧重写总时长或暂停时重复触发绘制。
   if (progress.max !== total) progress.max = total;
   if (progress.value !== position) progress.value = position;
+  if (seekBar.hidden !== !interactive) {
+    seekBar.hidden = !interactive;
+    progress.setAttribute('aria-hidden', String(interactive));
+  }
+  if (interactive) {
+    const current = String(Math.floor(position));
+    if (seekBar.getAttribute('aria-valuemax') !== String(total)) seekBar.setAttribute('aria-valuemax', String(total));
+    if (seekBar.getAttribute('aria-valuenow') !== current) {
+      seekBar.setAttribute('aria-valuenow', current);
+      seekBar.setAttribute('aria-valuetext', musicTime(position));
+    }
+  }
   const available = musicControlAllowed && Number.isFinite(frame.position) && !!musicSnapshot?.trackId;
   for (const action of ['previous', 'replay', 'toggle', 'next']) musicNode(`music-${action}`).disabled = musicControlBusy || !available;
   const notice = musicNode('music-control-result');
@@ -235,21 +278,28 @@ function renderMusic() {
     toggle.setAttribute('aria-label', playing ? '暂停' : '播放');
     toggle.title = playing ? '暂停' : '播放';
   }
-  renderLyrics(musicSnapshot, frame);
+  renderLyrics(musicSnapshot, frame, interactive);
 }
 
-async function controlMusic(action) {
+async function controlMusic(action, position) {
   if (!musicControlAllowed) { musicNode('music-control-result').textContent = musicControlMessage; return; }
   if (musicControlBusy || !musicSnapshot?.trackId || (performance.now() - musicReceived) / 1000 > 8) return;
   const token = localStorage.getItem('pairing-token');
   if (!token) return;
+  const trackId = musicSnapshot.trackId;
+  if (action === 'seek' || action === 'seekPlay') {
+    if (seekBar.hidden || !Number.isFinite(position) || position < 0 || position >= musicSnapshot.duration) return;
+    stopBrowsing();
+    seekPreview = {trackId, position};
+    lastLyricFrame = null;
+  }
   musicControlBusy = true;
   musicNode('music-control-result').textContent = '';
   renderMusic();
   const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), 12000);
   try {
     const response = await fetch('./api/music/control', {method:'POST',headers:{'Content-Type':'application/json','X-Pairing-Token':token},
-      body:JSON.stringify({action,trackId:musicSnapshot.trackId}),signal:controller.signal});
+      body:JSON.stringify({action,trackId,position}),signal:controller.signal});
     if (response.status === 401) { globalThis.invalidatePairing?.(); return; }
     if (response.status === 403) {
       musicControlAllowed = false; musicRevision++;
@@ -259,6 +309,8 @@ async function controlMusic(action) {
     if (!response.ok) throw new Error('unconfirmed');
     const result = await response.json();
     if (musicInvalidated) return;
+    // 切歌、断线或撤权后，迟到的定位回执不能把旧歌恢复到屏幕上。
+    if (position !== undefined && (!seekPreview || result.snapshot?.trackId !== trackId)) return;
     if (result.ok !== true) throw new Error('unconfirmed');
     musicNode('music-control-result').textContent = '';
     if (result.snapshot) {
@@ -270,10 +322,129 @@ async function controlMusic(action) {
   } catch (error) {
     // 超时不自动重试，避免上一曲/下一曲在回执丢失时执行两次。
     musicNode('music-control-result').textContent = error.message === 'read-only' || !musicControlAllowed ? musicControlMessage : '未能确认操作，请检查播放器后重试';
-  } finally { clearTimeout(timeout); musicControlBusy = false; renderMusic(); }
+  } finally {
+    clearTimeout(timeout);
+    if (position !== undefined) clearSeek();
+    musicControlBusy = false; renderMusic();
+  }
 }
 for (const action of ['previous', 'replay', 'next']) musicNode(`music-${action}`).onclick = () => controlMusic(action);
 musicNode('music-toggle').onclick = () => controlMusic(musicSnapshot?.playing ? 'pause' : 'play');
+
+function stopBrowsing() {
+  clearTimeout(followTimer);
+  browsingLyrics = false;
+  delete lyricViewport.dataset.browsing;
+  lyricPointer = null;
+}
+
+function resumeLyricsLater() {
+  clearTimeout(followTimer);
+  if (!browsingLyrics || lyricPointer?.held) return;
+  followTimer = setTimeout(() => {
+    stopBrowsing();
+    lastLyricFrame = null;
+    renderMusic();
+  }, 4000);
+}
+
+lyricViewport.onscroll = () => {
+  if (!appleStyle || !Number.isInteger(lastLyricFrame?.index) || seekPreview) return;
+  // 自动居中也会触发 scroll，允许浏览器把滚动位置取整。
+  if (!browsingLyrics && Math.abs(lyricViewport.scrollTop - lyricCenter) <= 1) return;
+  browsingLyrics = true;
+  lyricViewport.dataset.browsing = 'true';
+  for (const motion of lyricAnimations) motion.cancel();
+  lyricAnimations.length = 0;
+  resumeLyricsLater();
+};
+lyricViewport.onpointerdown = event => {
+  if (!appleStyle || !event.isPrimary || event.button !== 0) return;
+  clearTimeout(followTimer);
+  lyricPointer = {id:event.pointerId, x:event.clientX, y:event.clientY, top:lyricViewport.scrollTop, held:true};
+};
+lyricViewport.onpointermove = event => {
+  const p = lyricPointer;
+  if (!p?.held || p.id !== event.pointerId) return;
+  const dy = event.clientY - p.y;
+  if (Math.max(Math.abs(event.clientX - p.x), Math.abs(dy)) >= 8) p.moved = true;
+  // 触摸和触控板交给原生滚动，鼠标按住拖动时单独跟随。
+  if (p.moved && event.pointerType === 'mouse') {
+    lyricViewport.setPointerCapture(p.id);
+    lyricViewport.scrollTop = p.top - dy;
+  }
+};
+lyricViewport.onpointerup = lyricViewport.onpointercancel = event => {
+  if (event.pointerId !== lyricPointer?.id) return;
+  lyricPointer.held = false;
+  if (event.type === 'pointercancel') lyricPointer.moved = true;
+  resumeLyricsLater();
+};
+lyricViewport.onclick = event => {
+  // 纵滑、横向翻页和浏览器取消的触摸不能触发松手后的合成点击。
+  if (event.detail && lyricPointer?.moved) return;
+  const line = event.target.closest('[data-time]');
+  if (line && lyricButtons) controlMusic('seekPlay', Number(line.dataset.time));
+};
+lyricViewport.onkeydown = event => {
+  if (!['Enter', ' '].includes(event.key) || event.target.dataset.time === undefined) return;
+  event.preventDefault();
+  if (!event.repeat) event.target.click();
+};
+
+function clearSeek() {
+  seekPreview = null;
+  delete seekBar.dataset.dragging;
+}
+function resetMusicGestures() {
+  stopBrowsing();
+  clearSeek();
+}
+function seekPosition(value) {
+  // 拖到最右侧也保留最后一小段，避免把定位误当成自然结束而切歌。
+  return Math.max(0, Math.min(musicSnapshot.duration - .25, value));
+}
+function previewSeek(event) {
+  const drag = seekPreview;
+  if (!drag || drag.pointerId !== event.pointerId) return;
+  const fraction = Math.max(0, Math.min(1, (event.clientX - drag.left) / drag.width));
+  drag.position = seekPosition(fraction * musicSnapshot.duration);
+  seekBar.style.setProperty('--seek-percent', fraction * 100 + '%');
+  renderMusic();
+}
+seekBar.onpointerdown = event => {
+  if (seekBar.hidden || musicControlBusy || !event.isPrimary || event.button !== 0) return;
+  const {left, width} = seekBar.getBoundingClientRect();
+  if (!width) return;
+  stopBrowsing();
+  seekBar.setPointerCapture(event.pointerId);
+  seekBar.dataset.dragging = 'true';
+  seekPreview = {trackId:musicSnapshot.trackId, pointerId:event.pointerId, left, width};
+  previewSeek(event);
+};
+seekBar.onpointermove = previewSeek;
+seekBar.onpointerup = event => {
+  if (event.pointerId !== seekPreview?.pointerId) return;
+  previewSeek(event);
+  if (!seekPreview) return;
+  const {position} = seekPreview;
+  clearSeek();
+  controlMusic('seek', position);
+};
+seekBar.onpointercancel = seekBar.onlostpointercapture = event => {
+  if (event.pointerId !== seekPreview?.pointerId) return;
+  clearSeek();
+  renderMusic();
+};
+seekBar.onkeydown = event => {
+  if (seekBar.hidden || seekPreview) return;
+  const position = lastLyricFrame.position;
+  const target = {ArrowLeft:position - 5, ArrowDown:position - 5, ArrowRight:position + 5, ArrowUp:position + 5,
+    Home:0, End:musicSnapshot.duration}[event.key];
+  if (!Number.isFinite(target)) return;
+  event.preventDefault();
+  controlMusic('seek', seekPosition(target));
+};
 
 async function refreshMusic() {
   if (musicBusy || document.hidden) return;
@@ -313,11 +484,14 @@ function animateMusic() {
   requestAnimationFrame(animateMusic);
 }
 requestAnimationFrame(animateMusic);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshMusic(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { resetMusicGestures(); lastLyricFrame = null; }
+  else refreshMusic();
+});
 refreshMusic();
 
 if (typeof window !== 'undefined') window.addEventListener('paired', () => refreshMusic());
-if (typeof window !== 'undefined') window.addEventListener('resize', () => { lastLyricFrame = null; renderMusic(); });
+if (typeof window !== 'undefined') window.addEventListener('resize', () => { resetMusicGestures(); lastLyricFrame = null; renderMusic(); });
 if (typeof window !== 'undefined') window.addEventListener('pairing-invalid', () => {
   musicInvalidated = true; musicRevision++; musicSnapshot = null; musicControlAllowed = false;
   renderMusic();

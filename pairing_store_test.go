@@ -435,6 +435,47 @@ func TestPairingReadOnlyUsageQueriesQueue(t *testing.T) {
 	}
 }
 
+func TestPairedMusicSeek(t *testing.T) {
+	store := newPairingStore(t)
+	id := registerPairingDevice(t, store)
+	token := pairWeb(t, store, id, "Safari")
+	song := musicTestSnapshot()
+	song["layout"], song["appleStyleEnabled"], song["seekSupported"] = "priority", true, true
+	if _, err := store.Exchange(id, Object{"music": song}); err != nil {
+		t.Fatal(err)
+	}
+	value := Object{"action": "seekPlay", "trackId": song["trackId"], "position": 16.877, "extra": "ignored"}
+	_, err := store.Command(id, value, "music", token)
+	pairingError(t, err, 403)
+	allowPairingControl(t, store, id, token)
+	for _, bad := range []Object{{"position": true}, {"position": -1}, {"position": 120.0}, {"trackId": strings.Repeat("b", 64)}} {
+		request := clone(value)
+		for key, field := range bad {
+			request[key] = field
+		}
+		if _, err := store.command(id, request, "music", token, time.Second); err == nil || len(store.pending[id]) != 0 {
+			t.Fatal("过期或无效的定位不能下发")
+		}
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := store.command(id, value, "music", token, time.Second)
+		done <- err
+	}()
+	waitPairingPending(t, store, id)
+	response, err := store.Exchange(id, Object{"music": song})
+	if err != nil || len(response["commands"].([]any)) != 1 {
+		t.Fatal("缺少定位指令", err)
+	}
+	cmd := response["commands"].([]any)[0].(Object)
+	if cmd["position"] != 16.877 || cmd["action"] != "seekPlay" || cmd["extra"] != nil {
+		t.Fatal("定位丢失精度或透传了额外字段")
+	}
+	if _, err = store.Exchange(id, Object{"music": song, "acks": []any{Object{"requestId": cmd["requestId"], "ok": true}}}); err != nil || <-done != nil {
+		t.Fatal("缺少定位回执", err)
+	}
+}
+
 func TestPairingCommandUploadChannelsAndTimeout(t *testing.T) {
 	store := newPairingStore(t)
 	id, target, action := registerPairingDevice(t, store), newID(), newID()

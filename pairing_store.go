@@ -27,8 +27,7 @@ const (
 )
 
 var (
-	pairingCodePattern    = regexp.MustCompile(`^[23456789A-HJKMNP-Z]{8}$`)
-	pairingTrackIDPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
+	pairingCodePattern = regexp.MustCompile(`^[23456789A-HJKMNP-Z]{8}$`)
 )
 
 func selectFields(value Object, names ...string) Object {
@@ -1043,20 +1042,19 @@ func (s *Store) command(id string, value Object, kind, token string, wait time.D
 		}
 		payload["threadId"] = target
 	case "music":
-		action, _ := value["action"].(string)
-		trackID, _ := value["trackId"].(string)
-		if !oneOf(action, "previous", "replay", "play", "pause", "next") || !pairingTrackIDPattern.MatchString(trackID) {
-			return nil, fail(400, "invalid_command")
+		musicPayload, err := musicControlPayload(value)
+		if err != nil {
+			return nil, err
 		}
 		raw, err := s.readLocked(id, "music", "")
 		if err != nil {
 			return nil, err
 		}
-		song := raw.(Object)
-		if song["state"] != "ready" || song["trackId"] != trackID {
+		if !musicTargetMatches(raw.(Object), musicPayload) {
 			return nil, fail(409, "stale_target")
 		}
-		payload["action"], payload["trackId"] = action, trackID
+		payload = musicPayload
+		payload["kind"] = kind
 	case "console":
 		if len(value) != 1 {
 			return nil, fail(400, "invalid_command")

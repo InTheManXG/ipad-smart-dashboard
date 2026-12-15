@@ -80,6 +80,14 @@ func validateMusic(value any) (Object, error) {
 	result["trackId"] = trackID
 	// 只有当前布局启用了 Apple Music 样式才可带封面，拒绝远程链接和过大的缩略图。
 	if result["appleStyleEnabled"] == true && result["enabled"] != false {
+		// 新网页也会连接旧版 Mac，仅在设备明确支持时开放定位操作。
+		if raw, exists := input["seekSupported"]; exists {
+			supported, ok := raw.(bool)
+			if !ok {
+				return nil, fail(400, "invalid_request")
+			}
+			result["seekSupported"] = supported
+		}
 		if raw, exists := input["album"]; exists {
 			album, ok := raw.(string)
 			if !ok || utf8.RuneCountInString(album) > 300 {
@@ -201,18 +209,47 @@ func (m *Music) Get() Object {
 	return result
 }
 
-func (m *Music) Control(value Object) (Object, error) {
+// 配对和旧版中继共用参数白名单。只转发歌曲内的秒数，不透传网页提交的其他字段。
+func musicControlPayload(value Object) (Object, error) {
 	action, _ := value["action"].(string)
 	track, _ := value["trackId"].(string)
-	if (action != "previous" && action != "replay" && action != "play" && action != "pause" && action != "next") || !trackIDPattern.MatchString(track) {
-		return nil, fail(400, "invalid_request")
+	if !oneOf(action, "previous", "replay", "play", "pause", "next", "seek", "seekPlay") || !trackIDPattern.MatchString(track) {
+		return nil, fail(400, "invalid_command")
+	}
+	payload := Object{"action": action, "trackId": track}
+	if action == "seek" || action == "seekPlay" {
+		position, ok := number(value["position"])
+		if !ok || position < 0 || position >= 86400 {
+			return nil, fail(400, "invalid_command")
+		}
+		payload["position"] = position
+	}
+	return payload, nil
+}
+
+func musicTargetMatches(song, payload Object) bool {
+	if song["state"] != "ready" || song["trackId"] != payload["trackId"] {
+		return false
+	}
+	if position, seek := payload["position"].(float64); seek {
+		duration, ok := number(song["duration"])
+		return ok && song["seekSupported"] == true && position < duration
+	}
+	return true
+}
+
+func (m *Music) Control(value Object) (Object, error) {
+	payload, err := musicControlPayload(value)
+	if err != nil {
+		return nil, err
 	}
 	m.mu.Lock()
-	if m.snapshot == nil || m.snapshot["state"] != "ready" || time.Since(m.received) > 8*time.Second || m.snapshot["trackId"] != track || m.command != nil {
+	if !musicTargetMatches(m.snapshot, payload) || time.Since(m.received) > 8*time.Second || m.command != nil {
 		m.mu.Unlock()
 		return Object{"ok": false, "error": "unavailable"}, nil
 	}
-	command := &musicCommand{payload: Object{"requestId": newID(), "action": action, "trackId": track}, expires: time.Now().Add(8 * time.Second), done: make(chan struct{})}
+	payload["requestId"] = newID()
+	command := &musicCommand{payload: payload, expires: time.Now().Add(8 * time.Second), done: make(chan struct{})}
 	m.command = command
 	m.notifyLocked()
 	m.mu.Unlock()

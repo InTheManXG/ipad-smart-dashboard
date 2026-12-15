@@ -226,7 +226,9 @@ pages.addEventListener('touchstart', event => {
     return;
   }
   const {target} = event, finger = event.touches[0];
-  const area = target.closest('#task-list, .dashboard-page');
+  // 进度条独占这次横拖。歌词区保留横滑翻页，纵向起手后交给它自己的惯性滚动。
+  if (target.id === 'music-seek') { restoreSnap(); return; }
+  const area = target.closest('#task-list, .apple-style .lyric-lines, .dashboard-page');
   const left = pages.scrollLeft;
   // 连续反向滑动从上一次目标页算起，避免动画未过半时多退一页。
   const index = Math.round((snapTarget ?? left) / pages.clientWidth);

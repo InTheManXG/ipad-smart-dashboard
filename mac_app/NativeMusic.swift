@@ -435,6 +435,8 @@ final class NativeMusic {
         var result: JSONObject = enabled && ProcessInfo.processInfo.systemUptime - received <= 8 ? value : ["state": "offline"]
         result["enabled"] = enabled; result["layout"] = layout
         result["appleStyleEnabled"] = appleStyle
+        // 旧版控制台不会上报此能力，网页仍可显示它的进度，但不能向它发送定位指令。
+        if appleStyle && result["state"] as? String == "ready" { result["seekSupported"] = true }
         if appleStyle, let id = result["trackId"] as? String, id == artworkID, id != knownArtwork {
             result["artwork"] = artwork
         }
@@ -501,27 +503,52 @@ final class NativeMusic {
         }
         value = next; received = ProcessInfo.processInfo.systemUptime
     }
-    func control(_ command: JSONObject, started: Double = ProcessInfo.processInfo.systemUptime) -> JSONObject {
+    func control(_ command: JSONObject, started: Double = ProcessInfo.processInfo.systemUptime,
+                 read: () throws -> JSONObject = readPlayer,
+                 send: ([String]) throws -> Void = { _ = try media($0) }) -> JSONObject {
         commandLock.lock(); defer { commandLock.unlock() }
         let requestID = command["requestId"] as? String ?? UUID().uuidString.lowercased()
         if let success = completed[requestID] { return ["ok": success, "snapshot": snapshot()] }
         let action = command["action"] as? String ?? "", track = command["trackId"] as? String ?? ""
         let seconds = number(command["expiresIn"]) ?? 8, deadline = started + seconds
-        guard ["previous", "next", "play", "pause", "replay"].contains(action), track.count == 64,
+        let seek = action == "seek" || action == "seekPlay"
+        guard seek || ["previous", "next", "play", "pause", "replay"].contains(action), track.count == 64,
               seconds > 0 && seconds <= 8, isEnabled(), ProcessInfo.processInfo.systemUptime < deadline,
-              let before = try? readPlayer(), before["trackId"] as? String == track else { return ["ok": false, "error": "unavailable"] }
+              let before = try? read(), before["trackId"] as? String == track,
+              ProcessInfo.processInfo.systemUptime < deadline else { return ["ok": false, "error": "unavailable"] }
         var success = false
         do {
             let args = ["previous": ["send", "5"], "next": ["send", "4"], "play": ["send", "0"], "pause": ["send", "1"], "replay": ["seek", "0"]]
-            _ = try media(args[action]!)
-            if action == "replay" {
-                guard (try readPlayer())["trackId"] as? String == track, ProcessInfo.processInfo.systemUptime < deadline else { throw ControlError("歌曲已切换") }
-                _ = try media(["send", "0"])
+            let target = number(command["position"])
+            if seek {
+                // 以播放器此刻的时长为准。网页和中继都使用秒，只有系统媒体适配器接收整数微秒。
+                guard snapshot()["appleStyleEnabled"] as? Bool == true, let target,
+                      let duration = number(before["duration"]), target >= 0, target < duration, target < 86400 else {
+                    return ["ok": false, "error": "unavailable"]
+                }
+                try send(["seek", String(Int64((target * 1_000_000).rounded()))])
+            } else if let arguments = args[action] {
+                try send(arguments)
             }
-            let until = min(deadline, ProcessInfo.processInfo.systemUptime + 2)
+            // 点歌词要从该句开始播放；单独拖进度不改变暂停状态。第二条媒体指令前重新核对曲目。
+            if action == "replay" || (action == "seekPlay" && before["playing"] as? Bool != true) {
+                guard (try read())["trackId"] as? String == track, ProcessInfo.processInfo.systemUptime < deadline else { throw ControlError("歌曲已切换") }
+                try send(["send", "0"])
+            }
+            let sent = ProcessInfo.processInfo.systemUptime
+            let until = min(deadline, sent + 2)
             while ProcessInfo.processInfo.systemUptime < until {
-                let current = try readPlayer(), same = current["trackId"] as? String == track
-                if current["state"] as? String == "ready" &&
+                let current = try read(), same = current["trackId"] as? String == track
+                if seek, let target {
+                    guard same else { break }
+                    let playing = action == "seekPlay" || before["playing"] as? Bool == true
+                    // 回读可能滞后一两轮。只确认目标附近且播放状态正确的快照，允许自然播放的时间增量。
+                    let elapsed = playing ? ProcessInfo.processInfo.systemUptime - sent : 0
+                    if current["playing"] as? Bool == playing, let actual = number(current["position"]),
+                       actual >= target - 0.5, actual <= target + elapsed + 0.5 {
+                        update(current); success = true; break
+                    }
+                } else if current["state"] as? String == "ready" &&
                     ((["previous", "next"].contains(action) && !same) || (same &&
                     ((action == "play" && current["playing"] as? Bool == true) || (action == "pause" && current["playing"] as? Bool == false) ||
                     (action == "replay" && current["playing"] as? Bool == true && (number(current["position"]) ?? 100) < 3)))) {

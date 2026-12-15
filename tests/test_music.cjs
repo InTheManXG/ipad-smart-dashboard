@@ -53,7 +53,7 @@ const song = {state:'ready',enabled:true,layout:'full',trackId:'a'.repeat(64),ti
   assert.equal(backdrop.src,cover.src);
   assert.equal(active,nodes.get('lyric-track').children[2]);
   assert.equal(nodes.get('lyric-track').children[1].dataset.distance,'1');
-  assert.equal(nodes.get('lyric-track').style.transform,'translateY(-16px)','仅原文也按真实行高定位');
+  assert.equal(nodes.get('lyric-viewport').scrollTop,16,'仅原文也按真实行高定位');
   const writes = cover.attributeWrites;
   show({...styled,artwork:undefined});
   assert.equal(cover.attributeWrites,writes,'已缓存封面不随心跳重复设置');
@@ -115,7 +115,7 @@ const song = {state:'ready',enabled:true,layout:'full',trackId:'a'.repeat(64),ti
     top += line.offsetHeight;
     line.getBoundingClientRect = () => {
       measured++;
-      return {top:line.offsetTop + parseFloat(track.style.transform.slice(11)) + (line.movingOffset || 0)};
+      return {top:line.offsetTop - nodes.get('lyric-viewport').scrollTop + (line.movingOffset || 0)};
     };
     line.animate = (keys,options) => {
       const task = {line,keys,options,playState:'finished',cancel(){this.cancelled=true;line.movingOffset=0;}};
@@ -302,6 +302,66 @@ for (const [layout,offset] of [['standard',280],['priority',360],['full',440]]) 
   let now = 1000;
   context.performance.now = () => now;
   context.localStorage.getItem = () => 'test-only';
+  // 屏幕每秒收到新快照。浏览歌词、预览进度和服务端确认分别处理，互不覆盖。
+  {
+    const viewport = nodes.get('lyric-viewport'), bar = nodes.get('music-seek');
+    const styled = {...song,appleStyleEnabled:true,seekSupported:true,controlAllowed:true,playing:false,position:5};
+    const sent = [];
+    let current = styled;
+    context.fetch = async (url, options) => {
+      if (!url.endsWith('/control')) return {ok:true,json:async()=>current};
+      const cmd = JSON.parse(options.body);
+      sent.push(cmd);
+      current = {...current,position:cmd.position,playing:cmd.action==='seekPlay'};
+      return {ok:true,json:async()=>({ok:true,snapshot:current})};
+    };
+    const pointer = {button:0,isPrimary:true,pointerId:1,clientX:60,clientY:15};
+    bar.getBoundingClientRect = () => ({left:10,width:200});
+    bar.style.setProperty = () => {};
+    bar.setPointerCapture = () => {};
+    await context.refreshMusic();
+    assert.equal(bar.hidden,false);
+    assert.equal(track.children[0].dataset.time,undefined);
+    assert.equal(track.children[3].dataset.time,undefined,'间奏占位不响应点播');
+    viewport.scrollTop = 380; viewport.onscroll();
+    current = {...current,position:12};
+    await context.refreshMusic();
+    assert.equal(viewport.scrollTop,380,'换句不抢手动浏览位置');
+    const click = {detail:1,target:{closest:()=>track.children[1]}};
+    viewport.onpointerdown(pointer);
+    viewport.onpointermove({...pointer,clientY:50});
+    viewport.onpointerup(pointer);
+    viewport.onclick(click);
+    assert.equal(sent.length,0,'滑动不点播');
+    viewport.onpointerdown(pointer); viewport.onpointerup(pointer); viewport.onclick(click);
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(sent,[{action:'seekPlay',trackId:song.trackId,position:2}]);
+    assert.equal(viewport.dataset.browsing,undefined);
+    assert.equal(nodes.get('music-toggle').dataset.playing,'true');
+    bar.onpointerdown(pointer);
+    bar.onpointermove({...pointer,clientX:160});
+    await context.refreshMusic();
+    assert.equal(nodes.get('music-progress').value,75,'拖动预览不被心跳覆盖');
+    assert.equal(nodes.get('music-duration').textContent,'−0:25');
+    assert.equal(sent.length,1);
+    bar.onpointerup({...pointer,clientX:160});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(sent[1],{action:'seek',trackId:song.trackId,position:75});
+    bar.onpointerdown(pointer); bar.onpointercancel(pointer);
+    assert.equal(nodes.get('music-progress').value,75,'取消恢复真实进度');
+    bar.onpointerdown(pointer);
+    current = {...current,trackId:'b'.repeat(64)};
+    await context.refreshMusic(); bar.onpointerup(pointer);
+    assert.equal(sent.length,2,'拖动中切歌不能跳新歌');
+    for (const change of [{controlAllowed:false},{seekSupported:undefined},{appleStyleEnabled:false}]) {
+      current = {...styled,...change};
+      await context.refreshMusic();
+      assert.equal(bar.hidden,true);
+      assert.equal(track.children[1].dataset.time,undefined);
+      bar.onpointerdown(pointer); bar.onpointerup(pointer);
+      assert.equal(sent.length,2,'只读、旧版或标准样式不开启定位');
+    }
+  }
   // 模拟往返一秒的网络，服务端进度为请求中点的位置。
   context.fetch = async () => {now += 1000; return {ok:true,json:async()=>({...song,controlAllowed:true,position:25})};};
   await context.refreshMusic();

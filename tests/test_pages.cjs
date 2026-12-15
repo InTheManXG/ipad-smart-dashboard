@@ -78,6 +78,11 @@ function drag(scrollable=true) {
   };
 }
 location.hash='#home'; events.hashchange();
+const scrubber = new EventTarget();
+scrubber.id = 'music-seek';
+scrollEvents.touchstart({target:scrubber,touches:[{clientX:300,clientY:200}]});
+scrubber.dispatchEvent(Object.assign(new Event('touchmove'), {touches:[{clientX:40,clientY:200}]}));
+assert.equal(pages.scrollLeft,1080,'拖动音乐进度条不能跨页');
 const slow=drag();
 assert.equal(slow('touchmove',-3,2),false,'轻微抖动不抢点击');
 assert.equal(slow('touchmove',-16,9),true,'横向起手锁定翻页');
