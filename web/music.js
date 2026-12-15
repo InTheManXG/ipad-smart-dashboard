@@ -286,7 +286,12 @@ async function refreshMusic() {
   } catch {
     // 断线只清除歌曲信息，保留已同步的布局与开关，避免整页突然消失。
     if (revision === musicRevision) musicSnapshot = musicSnapshot ? {state:'offline', enabled:musicSnapshot.enabled, layout:musicSnapshot.layout, appleStyleEnabled:musicSnapshot.appleStyleEnabled} : null;
-  } finally { clearTimeout(timer); musicBusy = false; renderMusic(); }
+  } finally {
+    clearTimeout(timer); musicBusy = false; renderMusic();
+    // 直接恢复全屏时，任务可能先于音乐返回。首轮结束后，即使未启用音乐也要恢复看板提醒。
+    const page = musicNode('music');
+    if (page.getAttribute('aria-busy') === 'true') page.setAttribute('aria-busy', 'false');
+  }
 }
 
 setInterval(refreshMusic, 1000);

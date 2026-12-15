@@ -43,10 +43,15 @@
   <div class="lyric-lines" aria-live="off"><div id="lyric-track"><p class="lyric-line active">♪</p></div></div>
   <button id="music-toggle" class="music-control" type="button" aria-label="播放" title="播放" data-playing="false" disabled><svg class="play-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m8 5 11 7-11 7z"/></svg><svg class="pause-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14M16 5v14"/></svg></button>
   <button id="music-next" class="music-control" type="button" aria-label="下一曲" title="下一曲" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 5v14M6 5l9 7-9 7z"/></svg></button>
+  <a id="music-task-lights" class="music-task-lights" href="#home" aria-label="返回工作看板">
+    <span id="music-running" class="running"></span>
+    <span id="music-done" class="done"></span>
+    <span id="music-waiting" class="waiting"></span>
+  </a>
   <p id="music-control-result" role="status"></p>
 </section>
 </div>
-<section id="music" class="dashboard-page music-page" hidden aria-label="音乐"></section>
+<section id="music" class="dashboard-page music-page" hidden aria-busy="true" aria-label="音乐"></section>
 <section id="company" class="dashboard-page company-page" aria-labelledby="company-title">
   <div class="section-head"><div><h2 id="company-title">中转站key 额度信息</h2><p class="section-description">订阅额度 · 每分钟更新 · Key 请在 Mac 控制台管理</p></div><div class="relay-actions"><button id="relay-refresh" type="button">更新</button></div></div>
   <p id="relay-message" class="note" role="status"></p><div id="relay-cards"></div>

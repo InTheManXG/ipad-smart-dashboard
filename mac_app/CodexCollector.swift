@@ -228,7 +228,19 @@ final class CodexCollector {
             }
             let byID = Dictionary(uniqueKeysWithValues: items.compactMap { item in (item["threadId"] as? String).map { ($0, item) } })
             items = order.compactMap { byID[$0] } + items.filter { $0["threadId"] == nil }
-            return ["conversationsAvailable": true, "conversationsTotal": items.count, "conversations": Array(items.prefix(8)), "attention": attention as Any? ?? NSNull()]
+            let visible = Array(items.prefix(8))
+            var snapshot: JSONObject = ["conversationsAvailable": true, "conversationsTotal": items.count, "conversations": visible, "attention": attention as Any? ?? NSNull()]
+            // 列表以外的任务也要点灯，只补充分类总数，不额外传输对话内容。未读可与当前状态重叠。
+            if items.count > visible.count {
+                var counts = ["running": 0, "waiting": 0, "error": 0, "done": 0]
+                for item in items {
+                    guard let state = item["state"] as? String else { continue }
+                    counts[state, default: 0] += 1
+                    if state != "done", item["unread"] as? Bool == true { counts["done", default: 0] += 1 }
+                }
+                snapshot["conversationCounts"] = counts
+            }
+            return snapshot
         } catch { return ["conversationsAvailable": false, "conversationsTotal": 0, "conversations": [JSONObject]()] }
     }
 }

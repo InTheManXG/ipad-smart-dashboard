@@ -868,6 +868,7 @@ import Darwin
             try check(ids(changed) == firstEight, "输出及状态变化不改变队位")
             try check((changed["attention"] as? JSONObject)?["threadId"] as? String == taskID(1), "八项之外的最新待处理任务仍保留提醒")
             try check(changed["conversationsTotal"] as? Int == 10, "显示截取不丢失任务总数")
+            try check(changed["conversationCounts"] as? [String: Int] == ["running": 8, "waiting": 2, "done": 0, "error": 0], "灯的分类统计包含八项以外的任务")
             try event(8, type: "event_msg", name: "task_complete")
             try check(ids(first.snapshot()) == [9, 7, 6, 5, 4, 3, 2, 1].map(taskID), "任务退出后保持其余顺序并补位")
             try event(8, type: "event_msg", name: "task_started")

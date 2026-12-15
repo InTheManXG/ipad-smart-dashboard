@@ -23,6 +23,7 @@ function invalidatePairing() {
   if (pairingInvalidated) return;
   pairingInvalidated = true; token = ''; controlAllowed = false;
   clearAttentionDismissals();
+  renderTaskLights();
   localStorage.removeItem('pairing-token');
   // 旧版管理口令也必须清除，避免重载后继续携带失效凭据。
   sessionStorage.removeItem('display-token');
@@ -49,8 +50,31 @@ function taskOverview(data) {
   const counts = Object.fromEntries(['running','waiting','error','done'].map(state => [state, tasks.filter(t => t.state === state).length]));
   // 未读与运行可重叠，分类之和不代表去重后的对话总数。
   counts.done = tasks.filter(t => t.unread === true || t.state === 'done').length;
+  // 列表截断时优先使用 Mac 的完整统计。老版中继可能只传出列表外最近一条待确认任务。
+  if (data.conversationsTotal > tasks.length) {
+    const all = data.conversationCounts;
+    if (all && Object.keys(counts).every(key => Number.isSafeInteger(all[key]) && all[key] >= counts[key] && all[key] <= data.conversationsTotal)) {
+      for (const key of Object.keys(counts)) counts[key] = all[key];
+    } else if (data.attention?.threadId && !tasks.some(task => task.threadId === data.attention.threadId)) {
+      counts.waiting++;
+    }
+  }
   const state = ['waiting','error','running','done'].find(state => counts[state]) || 'unknown';
   return {tasks, counts, state};
+}
+// 与工作看板共用完成未读计数。保留灯节点，避免每秒轮询都重新开始呼吸。
+function renderTaskLights(counts) {
+  const lights = $('music-task-lights');
+  if (!lights) return;
+  for (const state of ['running','done','waiting']) {
+    const light = $('music-' + state), count = counts?.[state] || 0;
+    light.setAttribute('data-lit', String(count > 0));
+    const text = count > 1 ? String(count) : '';
+    if (light.textContent !== text) light.textContent = text;
+  }
+  lights.setAttribute('aria-label', counts
+    ? `返回工作看板，${counts.running} 个进行中，${counts.done} 个完成未读，${counts.waiting} 个待确认`
+    : '返回工作看板，任务状态暂不可用');
 }
 function taskDuration(seconds) {
   if (!Number.isInteger(seconds) || seconds < 0) return '';
@@ -64,6 +88,7 @@ function render(data) {
   else if ($('footer-note').textContent === controlRequiredMessage) $('footer-note').textContent = '';
   updateAttention(data.attention, data.conversationsAvailable === true);
   const {tasks, counts} = taskOverview(data);
+  renderTaskLights(data.conversationsAvailable ? counts : null);
   const total = data.conversationsTotal ?? tasks.length;
   $('task-count').textContent = data.conversationsAvailable ? (total > tasks.length ? `共 ${total} 个 · 显示 ${tasks.length} 个` : `${tasks.length} 个任务`) : '状态不可用';
   $('task-list').replaceChildren(...tasks.map(task => {
@@ -130,6 +155,7 @@ async function refresh() {
   } catch (error) {
     // 移除总体状态栏后，连接错误仍需可见，避免把旧列表误认为实时数据。
     updateAttention(null, false);
+    renderTaskLights();
     $('connection').className = 'disconnected';
     $('connection').textContent = error.name === 'AbortError' ? '连接超时，正在重试' : error.message;
     $('summary').textContent = lastSuccess ? '下方保留上次数据，并非当前状态' : '请检查 Mac 和网络连接';
@@ -175,7 +201,12 @@ function updateAttention(next, reset = true) {
     $('attention-dialog').close();
     return;
   }
-  if (attentionKeys(attention).every(key => dismissedAttention.has(key))) {
+  // 手势翻页不会更改网址。音乐页可见时用蓝灯提醒，离开后再弹出，不把问题标记为已处理。
+  const music = $('music');
+  const onMusic = music.hidden
+    ? globalThis.location?.hash === '#music' && music.getAttribute('aria-busy') === 'true'
+    : music.clientWidth && Math.abs(music.getBoundingClientRect().left) < music.clientWidth / 2;
+  if (onMusic || attentionKeys(attention).every(key => dismissedAttention.has(key))) {
     $('attention-dialog').close();
     return;
   }

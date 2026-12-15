@@ -9,7 +9,7 @@ function page({storage = new Map(), session = new Map(), reject = false, permiss
   let reloads = 0;
   function node(tag = '') {
     return {tag, children:[], style:{}, classList:{toggle(){}}, dataset:{}, open:false, textContent:'', value:'',
-      listeners:new Map(), setAttribute(name, value){this[name] = value;},
+      listeners:new Map(), setAttribute(name, value){this[name] = value;}, getAttribute(name){return this[name];},
       addEventListener(name, listener){this.listeners.set(name, listener);},
       showModal(){this.open = true;}, close(){this.open = false;}, focus(){},
       append(...children){this.children.push(...children);}, replaceChildren(...children){this.children = children;},

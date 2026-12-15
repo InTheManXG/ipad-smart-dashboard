@@ -236,7 +236,7 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
   isolation:isolate;color:var(--ink);background:#191a1e;border:0;border-radius:0;gap:0;
   padding:max(12px,env(safe-area-inset-top)) max(5vw,env(safe-area-inset-right)) max(12px,env(safe-area-inset-bottom)) max(calc(25vw - var(--cover) / 2),env(safe-area-inset-left));
   grid-template-columns:repeat(5,calc(var(--cover) / 5)) calc(26.3vw - var(--cover) / 2) minmax(0,1fr);
-  grid-template-rows:minmax(0,1.08fr) var(--cover) var(--meta) var(--timeline) var(--controls) minmax(0,.92fr)
+  grid-template-rows:minmax(0,1.08fr) var(--cover) var(--meta) var(--timeline) var(--controls) minmax(44px,.92fr)
 }
 /* 先在小尺寸上虚化再放大，同一张封面只需一次解码，避免大屏全分辨率模糊。 */
 .apple-style #music-backdrop{
@@ -309,6 +309,44 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
   .apple-style #lyric-track.smooth .lyric-line{transition:filter .22s ease,opacity .32s ease}
   .apple-style #lyric-track.smooth .lyric-line.active{transition:filter .13s ease-out,opacity .16s ease-out}
 }
+/* 播放器也会移回首页，只有独立音乐页需要返回看板的状态灯。整排共用一个触摸目标。 */
+.music-task-lights{display:none}
+.music-page .music-task-lights{
+  display:flex;align-items:center;justify-content:space-between;gap:1.45em;justify-self:center;
+  grid-column:1/-1;grid-row:4;min-width:9.2em;height:44px;padding-inline:1em;position:relative;isolation:isolate;
+  color:var(--ink);text-decoration:none;font-size:clamp(11px,1.03vw,16px);font-weight:600;font-variant-numeric:tabular-nums;
+  -webkit-tap-highlight-color:transparent;touch-action:manipulation
+}
+/* 胶囊只画在触摸区中间，保留上下空白作为可点击范围，不挤占播放按钮。 */
+.music-task-lights::before{
+  content:"";position:absolute;z-index:-1;inset:calc(50% - 1em) 0;border-radius:999px;
+  background:#191a1e0d;box-shadow:inset 0 0 0 1px #191a1e0a
+}
+.music-task-lights:focus-visible::before{outline:2px solid currentColor;outline-offset:2px}
+.music-task-lights:active{opacity:.72}
+.music-task-lights>span{display:flex;align-items:center;gap:.42em}
+.music-task-lights>span::before{
+  content:"";flex:none;width:.77em;height:.77em;border-radius:50%;background:currentColor;opacity:.2
+}
+.music-task-lights>[data-lit="true"]::before{color:var(--status-color);opacity:1}
+/* 只让灯芯呼吸，数字常亮，减少动态效果时三种颜色仍可区分。 */
+@keyframes task-light-breathe{0%,100%{opacity:.4;transform:scale(.86)}50%{opacity:1;transform:scale(1)}}
+@media(prefers-reduced-motion:no-preference){
+  .music-task-lights>[data-lit="true"]:not(.done)::before{animation:task-light-breathe 1.8s ease-in-out infinite}
+}
+.music-page.apple-style .music-task-lights{
+  --running:#ffcf4c;--done:#60dc99;--waiting:#63afff;
+  grid-column:2/5;grid-row:6;align-self:start;height:clamp(44px,5vh,64px)
+}
+.music-page.apple-style .music-task-lights::before{background:#ffffff12;box-shadow:inset 0 0 0 1px #ffffff0f}
+/* 只读提示和操作错误不得遮住灯或播放控件。普通布局放在独立一行，矮横屏放到歌词下方。 */
+.music-page:not(.apple-style) #music-control-result{position:static;grid-column:1/-1;justify-self:center;transform:none;max-width:100%}
+@media(orientation:landscape) and (min-width:581px) and (max-height:630px){
+  .music-page.apple-style #music-control-result{left:51.3%;width:44%;transform:none}
+}
+@media(max-width:540px){
+  .music-page:not(.apple-style) .music-task-lights{grid-row:5}
+}
 @media(max-aspect-ratio:7/5){
   .apple-style>.music-panel{--cover:33vw}
 }
@@ -317,7 +355,7 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
   .apple-style>.music-panel{
     --cover:min(31vw,24vh);padding: max(5vh,env(safe-area-inset-top)) 6vw max(12px,env(safe-area-inset-bottom));
     grid-template-columns:var(--cover) 5vw repeat(5,minmax(0,1fr));
-    grid-template-rows:minmax(48px,calc(var(--cover) - var(--timeline) - var(--controls))) var(--timeline) var(--controls) 3vh minmax(0,1fr)
+    grid-template-rows:minmax(48px,calc(var(--cover) - var(--timeline) - var(--controls))) var(--timeline) var(--controls) max(44px,5vh) minmax(0,1fr)
   }
   .apple-style #music-cover{grid-column:1;grid-row:1/4}
   .apple-style .music-panel>.music-meta{grid-column:3/-1;grid-row:1}
@@ -328,6 +366,7 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
   .apple-style #music-previous{grid-column:4}
   .apple-style #music-toggle{grid-column:5}
   .apple-style #music-next{grid-column:6}
+  .music-page.apple-style .music-task-lights{grid-column:4/7;grid-row:4}
   .apple-style #music-replay{grid-column:7;grid-row:1}
   .apple-style .music-panel>.lyric-lines{grid-column:1/-1;grid-row:5}
   .apple-style .lyric-line,.apple-style .lyric-line[data-details="true"]{padding-block:1.7vh;font-size:clamp(24px,5vw,52px)}
@@ -342,7 +381,14 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
   .apple-style #music-previous{grid-column:1}
   .apple-style #music-toggle{grid-column:2}
   .apple-style #music-next,.apple-style #music-replay{grid-column:3}
+  .music-page.apple-style .music-task-lights{grid-column:1/4}
   .apple-style .music-panel>.lyric-lines{grid-column:5}
+}
+@media(max-height:380px) and (min-width:581px){
+  /* 矮横屏先给三行播放信息、状态灯和安全区留出高度。 */
+  .music-page.apple-style>.music-panel{
+    --cover:min(34vw,44vh,calc(100dvh - var(--meta) - var(--timeline) - var(--controls) - 44px - max(12px,env(safe-area-inset-top)) - max(12px,env(safe-area-inset-bottom))))
+  }
 }
 @media(max-width:480px){
   .apple-style .music-source span{display:none}
@@ -350,6 +396,7 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
   .apple-style #music-previous{grid-column:3}
   .apple-style #music-toggle{grid-column:4}
   .apple-style #music-next{grid-column:5}
+  .music-page.apple-style .music-task-lights{grid-column:3/6}
   .apple-style .music-panel>.music-meta{padding-right:0}
   .apple-style #music-replay{grid-column:6;grid-row:3;justify-self:center}
 }

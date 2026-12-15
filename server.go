@@ -474,7 +474,9 @@ func (s *server) readStatus() (Object, error) {
 	if schema, ok := number(value["schema"]); !ok || schema != 1 {
 		return nil, errors.New("状态数据版本不支持")
 	}
-	return selectFields(value, "state", "message", "plan", "primary", "secondary", "conversations", "conversationsTotal", "conversationsAvailable", "quotaAvailable", "cached", "updatedAt", "servedAt", "attention"), nil
+	result := selectFields(value, "state", "message", "plan", "primary", "secondary", "conversations", "conversationsTotal", "conversationsAvailable", "quotaAvailable", "cached", "updatedAt", "servedAt", "attention")
+	copyConversationCounts(result, value)
+	return result, nil
 }
 
 func (s *server) openAttention(id string) (bool, error) {

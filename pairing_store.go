@@ -41,6 +41,24 @@ func selectFields(value Object, names ...string) Object {
 	return result
 }
 
+// 明细最多八项，完整计数只透传四个有界整数。缺失或格式不对时，网页仍可按旧版明细点灯。
+func copyConversationCounts(result, input Object) {
+	counts, ok := input["conversationCounts"].(Object)
+	total, valid := number(input["conversationsTotal"])
+	if !ok || !valid || total != math.Trunc(total) {
+		return
+	}
+	clean := Object{}
+	for _, key := range []string{"running", "waiting", "done", "error"} {
+		count, valid := number(counts[key])
+		if !valid || count != math.Trunc(count) || count < 0 || count > total {
+			return
+		}
+		clean[key] = count
+	}
+	result["conversationCounts"] = clean
+}
+
 func cleanStatus(value any) (Object, error) {
 	input, ok := value.(Object)
 	if !ok {
@@ -65,6 +83,7 @@ func cleanStatus(value any) (Object, error) {
 		cleaned = append(cleaned, selectFields(item, "threadId", "title", "state", "unread", "elapsedSeconds"))
 	}
 	result["conversations"] = cleaned
+	copyConversationCounts(result, input)
 	result["attention"] = nil
 	if attention, ok := input["attention"].(Object); ok {
 		result["attention"] = selectFields(attention, "threadId", "title")

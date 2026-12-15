@@ -12,6 +12,27 @@ import (
 	"time"
 )
 
+func TestConversationCounts(t *testing.T) {
+	// 同一任务可同时运行且未读，分类合计可以超过总数。
+	counts := Object{"running": 8, "waiting": 2, "done": 3, "error": 0, "private": "omit"}
+	input := Object{"conversationsTotal": 10, "conversationCounts": counts}
+	status, err := cleanStatus(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := status["conversationCounts"].(Object)
+	if !ok || len(got) != 4 || got["waiting"] != float64(2) || got["done"] != float64(3) || got["private"] != nil {
+		t.Fatal("invalid conversation counts", got)
+	}
+	for _, invalid := range []any{-1, 1.5, 11, "2", nil, Object{}} {
+		counts["waiting"] = invalid
+		status, err := cleanStatus(input)
+		if err != nil || status["conversationCounts"] != nil {
+			t.Fatal("invalid optional counts must fall back to the task list", invalid, err)
+		}
+	}
+}
+
 func TestAttentionRequestIDs(t *testing.T) {
 	// 问题标识可供网页去重，快照白名单仍排除其他字段。
 	status, err := cleanStatus(Object{"attention": Object{"threadId": "thread", "title": "任务", "requestIds": []any{"first", "second"}, "private": "omit"}})
