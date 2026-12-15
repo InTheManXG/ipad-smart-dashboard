@@ -107,8 +107,10 @@ const pages = document.querySelector('.pages');
 const pageIds = ['console', 'home', 'music', 'company'];
 let currentPage = 'home';
 let pendingPage = null;
+let touchingPages = false, snapTimer;
 function visiblePageIds() { return pageIds.filter(id => !document.getElementById(id).hidden); }
 function showPage(id) {
+  clearTimeout(snapTimer);
   const visible = visiblePageIds();
   currentPage = visible.includes(id) ? id : 'home';
   pages.scrollLeft = visible.indexOf(currentPage) * pages.clientWidth;
@@ -128,9 +130,47 @@ window.addEventListener('page-layout-change', () => {
     showPage(pendingPage); pendingPage = null;
   } else showPage(currentPage);
 });
-pages.addEventListener('scroll', () => {
-  currentPage = visiblePageIds()[Math.round(pages.scrollLeft / pages.clientWidth)] || 'home';
+function trackPage() {
+  const width = pages.clientWidth;
+  if (!width) return;
+  const visible = visiblePageIds();
+  // iPad 边缘回弹时，滚动位置可能短暂超出首尾页。
+  const index = Math.max(0, Math.min(visible.length - 1, Math.round(pages.scrollLeft / width)));
+  currentPage = visible[index];
   if (currentPage !== 'home') pendingPage = null;
+  return index * width;
+}
+function settlePage() {
+  clearTimeout(snapTimer);
+  if (touchingPages) return;
+  const left = trackPage();
+  if (left === undefined || Math.abs(pages.scrollLeft - left) < 1) return;
+  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  pages.scrollTo({left, behavior:reduced ? 'auto' : 'smooth'});
+}
+function scheduleSnap() {
+  // 原生吸附被打断时可能没有 scrollend，等最后一次惯性滚动结束再补齐。
+  clearTimeout(snapTimer);
+  if (!touchingPages) snapTimer = setTimeout(settlePage, 180);
+}
+function endPageTouch(event) {
+  if (event.targetTouches?.length) return;
+  event.currentTarget.removeEventListener('touchend', endPageTouch);
+  event.currentTarget.removeEventListener('touchcancel', endPageTouch);
+  touchingPages = event.touches.length > 0;
+  scheduleSnap();
+}
+pages.addEventListener('touchstart', event => {
+  touchingPages = true;
+  clearTimeout(snapTimer);
+  // 轮询可能替换手指按住的任务行，直接在起始元素上接收松手和取消事件。
+  event.target.addEventListener('touchend', endPageTouch, {passive:true});
+  event.target.addEventListener('touchcancel', endPageTouch, {passive:true});
 }, {passive:true});
+pages.addEventListener('scroll', () => {
+  trackPage();
+  scheduleSnap();
+}, {passive:true});
+pages.addEventListener('scrollend', settlePage);
 // 旋转屏幕后按页定位，避免停留在两页之间。
 window.addEventListener('resize', () => showPage(currentPage));
