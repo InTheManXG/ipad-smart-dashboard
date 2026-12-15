@@ -51,7 +51,7 @@
 
 ## 下载发行版
 
-当前发行版为 **0.3.27**。前往 [最新发行页](https://github.com/InTheManXG/ipad-smart-dashboard/releases/latest)，优先下载 `iPad-Control-0.3.27-unnotarized-macos-arm64.dmg`，同时下载 `SHA256SUMS` 和 `UNNOTARIZED_INSTALL.md`。ZIP 作为备用，无需同时下载。
+当前发行版为 **0.3.28**。前往 [最新发行页](https://github.com/InTheManXG/ipad-smart-dashboard/releases/latest)，优先下载 `iPad-Control-0.3.28-unnotarized-macos-arm64.dmg`，同时下载 `SHA256SUMS` 和 `UNNOTARIZED_INSTALL.md`。ZIP 作为备用，无需同时下载。
 
 1. 按 [安装说明](docs/UNNOTARIZED_INSTALL.md) 校验下载文件。
 2. 打开 DMG，将 App 拖入“应用程序”。
@@ -103,6 +103,7 @@ open '.build/iPad 控制台.app'
 5. 可给多个网页添加备注，查看浏览器简介，或踢下线。撤销控制权限会阻止后续控制请求。
 6. 在 Mac 的“音乐同步”中选择标准、音乐优先或全屏音乐，布局会同步到所有网页。全屏音乐将任务与音乐分为相邻整页，可左右滑动切换。“显示翻译”和“显示发音”可以分别开启，默认关闭。开关只影响看板，缺少对应内容时不显示额外行。
    “音乐优先”和“全屏音乐”各有一个“Apple Music 样式”开关，默认关闭，分别保存。“音乐优先”在首页上方显示播放器，下方保留任务现场。横屏时左侧为专辑封面和播放控制，右侧滚动显示歌词。竖屏时歌词移至下方。此样式适用于所有受支持的播放器。公网使用时也需更新中继和网页。
+   全屏音乐的播放键下方会显示任务状态。黄灯呼吸表示进行中，绿灯常亮表示完成未读，蓝灯呼吸表示等待确认。同类任务达到两个时显示数量。对话出错时，胶囊边框和底色会变红并缓慢呼吸。点按胶囊返回工作看板，查看任务和待确认的问题。
 
 公网服务器可以读取任务标题、额度、音乐等同步信息，并传递控制指令。它不是端到端加密的盲中继。即使 Mac 还会检查本地授权，也必须信任所使用的服务器与其网页代码。详见 [隐私说明](docs/PRIVACY.md) 和 [安全边界](docs/SECURITY.md)。
 
