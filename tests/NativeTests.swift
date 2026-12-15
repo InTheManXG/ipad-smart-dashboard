@@ -316,6 +316,19 @@ import Darwin
             try check(queries.count == 2 && ids.isEmpty, "Apple Music 拒绝错误版本、客席歌手和超过四秒的时长差")
             _ = try lookup(live, [[song(9, "风景 (Live)")]])
             try check(ids == ["9"], "移动客席署名后仍可匹配同一现场版")
+            var remaster = solo
+            remaster["title"] = "風景 (2018 Remastering)"
+            remaster["album"] = "風景 (2018 Remastering)"
+            let original = song(20, "风景", ["乐队"])
+            let exact = song(21, "风景 (2018 Remastering)", ["乐队"], album: "风景 (2018 Remastering)")
+            _ = try lookup(remaster, [[original, exact]])
+            try check(ids == ["21"] && queries.count == 1, "网易云优先匹配完整重制版")
+            _ = try lookup(remaster, [[song(22, "风景", ["乐队"], album: "精选")], [original]])
+            try check(queries == ["风景 (2018 Remastering) 乐队", "风景 乐队"] && ids == ["20"], "重制版未命中时用原歌名和歌手检索同专辑")
+            _ = try lookup(remaster, [[], [song(23, "风景 (Live)", ["乐队"]), song(24, "风景 (Remix)", ["乐队"]),
+                song(25, "风景", ["乐队"], duration: 207000), song(26, "风景", ["其他歌手"]),
+                song(27, "风景", ["乐队"], album: "精选"), song(28, "风景 (2022 Remastering)", ["乐队"])]])
+            try check(ids.isEmpty, "重制版回退拒绝不同版本、时长、歌手和专辑")
             for key in ["title", "artist", "duration"] {
                 var missing = apple; missing.removeValue(forKey: key)
                 _ = try lookup(missing, [])
@@ -538,6 +551,27 @@ import Darwin
             let coverURL = MusicArtwork.appleURL(AppleMusicLyrics.artworkURL(track, directory: directory))
             try check(coverURL?.absoluteString == "https://is1-ssl.mzstatic.com/image/thumb/sample/640x640bb.jpg", "封面使用已核对曲目的苹果资源")
             try check(counter.wait(timeout: .now()) == .timedOut, "苹果歌词晚到时替换整份时间轴且不重复联网")
+            var remaster = track
+            remaster["title"] = "示例歌曲 (2018 Remastering)"
+            remaster["album"] = "示例专辑 (2018 Remastering)"
+            try check(try jsonData(AppleMusicLyrics.lookup(remaster, directory: directory) ?? []) == jsonData(lines),
+                      "苹果缓存省略重制标注时仍保留完整时间轴、翻译和发音")
+            try check(AppleMusicLyrics.artworkURL(remaster, directory: directory) == nil, "歌词回退不放宽封面的版本校验")
+            for (field, value) in [("title", "示例歌曲 (Live) [2018 Remaster]"), ("artist", "其他歌手"),
+                                   ("album", "其他专辑 (2018 Remastering)"), ("duration", 101.1)] as [(String, Any)] {
+                var wrong = remaster; wrong[field] = value
+                try check(AppleMusicLyrics.lookup(wrong, directory: directory) == nil, "重制版不能借用其他苹果歌词：" + field)
+            }
+            // 无标注的缓存更新，仍应优先使用较早缓存的完整版本。
+            let exact = String(decoding: response, as: UTF8.self)
+                .replacingOccurrences(of: "示例歌曲", with: "示例歌曲 (2018 Remastering)")
+                .replacingOccurrences(of: "示例专辑", with: "示例专辑 (2018 Remastering)")
+                .replacingOccurrences(of: "First", with: "Remastered")
+            let hex = exact.utf8.map { String(format: "%02x", $0) }.joined()
+            try sql("INSERT INTO cfurl_cache_response SELECT 0, request_key FROM cfurl_cache_response WHERE entry_ID=1; INSERT INTO cfurl_cache_receiver_data VALUES (0, 0, X'\(hex)')")
+            try check(AppleMusicLyrics.lookup(remaster, directory: directory)?.first?["text"] as? String == "Remastered line",
+                      "苹果缓存中完整重制版优先于更近的无标注版本")
+            try sql("DELETE FROM cfurl_cache_receiver_data WHERE entry_ID=0; DELETE FROM cfurl_cache_response WHERE entry_ID=0")
             for (field, value) in [("source", "Spotify"), ("title", "示例歌曲 (Live)"), ("artist", "翻唱"),
                                    ("album", "重新录制"), ("duration", 102.0)] as [(String, Any)] {
                 var wrong = track; wrong[field] = value

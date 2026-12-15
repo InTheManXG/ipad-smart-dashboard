@@ -9,7 +9,7 @@ enum AppleMusicLyrics {
     // 同一首歌的系统播放标识可能是 Apple 曲库 ID，也可能是本地资料库的编号。
     // 只读最近的歌词响应，以当前曲目的完整版本和时长核对，不能直接采用最新一份缓存。
     static func lookup(_ track: JSONObject, directory: URL = cacheDirectory) -> [JSONObject]? {
-        matchingSong(track, directory: directory) { song in
+        matchingSong(track, directory: directory, allowRemasterFallback: true) { song in
             guard let relationships = song["relationships"] as? JSONObject else { return nil }
             for kind in ["syllable-lyrics", "lyrics"] {
                 guard let entries = (relationships[kind] as? JSONObject)?["data"] as? [JSONObject] else { continue }
@@ -32,13 +32,17 @@ enum AppleMusicLyrics {
         }
     }
 
-    private static func matchingSong<T>(_ track: JSONObject, directory: URL, extract: (JSONObject) -> T?) -> T? {
+    private static func matchingSong<T>(_ track: JSONObject, directory: URL, allowRemasterFallback: Bool = false,
+                                        extract: (JSONObject) -> T?) -> T? {
         guard track["source"] as? String == "Apple Music",
               let seconds = number(track["duration"]), seconds > 0 else { return nil }
-        let title = normalizeSong(track["title"] as? String ?? "")
+        let rawTitle = track["title"] as? String ?? "", rawAlbum = track["album"] as? String ?? ""
+        let title = normalizeSong(rawTitle), album = normalizeSong(rawAlbum)
         let artist = normalizeSong(track["artist"] as? String ?? "")
-        let album = normalizeSong(track["album"] as? String ?? "")
         guard !title.isEmpty, !artist.isEmpty, !album.isEmpty else { return nil }
+        let baseTitle = allowRemasterFallback ? normalizeSong(withoutRemasterSuffix(rawTitle)) : title
+        let baseAlbum = allowRemasterFallback ? normalizeSong(withoutRemasterSuffix(rawAlbum)) : album
+        var fallback: T?
 
         var db: OpaquePointer?, statement: OpaquePointer?
         defer { sqlite3_finalize(statement); sqlite3_close(db) }
@@ -68,13 +72,18 @@ enum AppleMusicLyrics {
             for song in songs {
                 guard song["type"] as? String == "songs", let attributes = song["attributes"] as? JSONObject,
                       let ms = number(attributes["durationInMillis"]), abs(ms / 1000 - seconds) <= 1,
-                      normalizeSong(attributes["name"] as? String ?? "") == title,
-                      normalizeSong(attributes["artistName"] as? String ?? "") == artist,
-                      normalizeSong(attributes["albumName"] as? String ?? "") == album else { continue }
-                if let result = extract(song) { return result }
+                      normalizeSong(attributes["artistName"] as? String ?? "") == artist else { continue }
+                let name = normalizeSong(attributes["name"] as? String ?? "")
+                let recordAlbum = normalizeSong(attributes["albumName"] as? String ?? "")
+                if name == title && recordAlbum == album {
+                    if let result = extract(song) { return result }
+                } else if fallback == nil, name == title || name == baseTitle, recordAlbum == album || recordAlbum == baseAlbum {
+                    // 只允许缓存省略播放信息里的重制标注。继续查完本批缓存，优先采用完整版本。
+                    fallback = extract(song)
+                }
             }
         }
-        return nil
+        return fallback
     }
 
     private static func readCacheFile(_ url: URL) -> Data? {

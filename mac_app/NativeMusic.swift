@@ -13,6 +13,14 @@ func matches(_ pattern: String, _ value: String) -> [[String]] {
 func normalizeSong(_ value: String) -> String {
     value.precomposedStringWithCompatibilityMapping.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.map(String.init).joined()
 }
+// 苹果播放信息可能比歌词源多一个母带重制后缀。只处理独立的末尾标注，保留 Live、Remix 和重录等版本信息。
+func withoutRemasterSuffix(_ value: String) -> String {
+    let label = #"(?:(?:19|20)\d{2}\s*)?(?:remaster(?:ed|ing)?|重[制製]版)(?:\s+(?:19|20)\d{2})?"#
+    let suffix = #"(?:[（(\[]\s*\#(label)\s*[）)\]]|\s+[-–—]\s+\#(label))\s*$"#
+    guard let range = value.range(of: suffix, options: [.regularExpression, .caseInsensitive]) else { return value }
+    let base = trimmed(String(value[..<range.lowerBound]))
+    return normalizeSong(base).isEmpty ? value : base
+}
 func parseLyrics(_ text: String) -> [JSONObject] {
     let offset = (matches(#"\[offset:([+-]?\d+)\]"#, text).first.flatMap { Double($0[1]) } ?? 0) / 1000
     var groups = [Double: [String]]()
@@ -134,12 +142,15 @@ func findNeteaseLyrics(_ track: JSONObject, fetch: (String, [String: String]) th
     var songID = neteaseSongID(track)
     // 保留已核实的旧版补录，不能用其他同名版本的时间轴代替。
     if songID == nil && title == "梦醒时分" && artist == "周冰倩" && album == "梦醒时分" && abs(duration - 244.333) <= 1 { songID = 334909 }
-    // 合唱歌手的连接符可能让搜索漏掉整首歌。仅在首次未命中时按歌名重试，仍须核对歌手和时长。
+    // 先按完整版本查找。重制版去掉后缀后保留歌手，普通曲目仍按歌名重试以避开合唱连接符。
     let query = credits.title + " " + credits.artists[0]
-    for keyword in (appleMusic ? [query, credits.title] : [query]) where songID == nil {
+    let base = appleMusic ? withoutRemasterSuffix(credits.title) : credits.title
+    let retry = base == credits.title ? credits.title : base + " " + credits.artists[0]
+    let baseTitle = normalizeSong(base), baseAlbum = normalizeSong(withoutRemasterSuffix(credits.album))
+    for keyword in (appleMusic ? [query, retry] : [query]) where songID == nil {
         let result = try fetch("search/get", ["s": keyword, "type": "1", "limit": "30"])
         let songs = (result["result"] as? JSONObject)?["songs"] as? [JSONObject] ?? []
-        var candidates = [(Bool, Double, Int)]()
+        var candidates = [(rank: Int, delta: Double, id: Int)]()
         for song in songs.prefix(30) {
             guard let milliseconds = number(song["duration"]), milliseconds > 0, abs(milliseconds / 1000 - duration) <= 4,
                   number(song["id"]) != nil, let id = song["id"] as? Int, id > 0 else { continue }
@@ -149,12 +160,19 @@ func findNeteaseLyrics(_ track: JSONObject, fetch: (String, [String: String]) th
             let artists = candidate.artists.map(normalizeSong)
             // 明确标了客席歌手时，要核对完整阵容，避免把同名的独唱版与合作版混用。
             let soloMatch = !credits.hasFeaturedArtist && !candidate.hasFeaturedArtist && artists.contains(artist)
-            if normalizeSong(candidate.title) == title && !artist.isEmpty &&
-                (soloMatch || artists.joined() == artist || (appleMusic && artists.joined(separator: "和") == artist)) {
-                candidates.append((normalizeSong(candidate.album) != album, abs(milliseconds / 1000 - duration), id))
+            let sameArtists = artists.joined() == artist || (appleMusic && artists.joined(separator: "和") == artist)
+            guard !artist.isEmpty, soloMatch || sameArtists else { continue }
+            let name = normalizeSong(candidate.title), recordAlbum = normalizeSong(candidate.album)
+            let delta = abs(milliseconds / 1000 - duration)
+            if name == title {
+                candidates.append((recordAlbum == album ? 0 : 1, delta, id))
+            } else if name == baseTitle, sameArtists, delta <= 1, !baseAlbum.isEmpty,
+                      recordAlbum == baseAlbum || recordAlbum == album {
+                // 仅当完整阵容、专辑和时长都吻合时，才允许用未标重制的时间轴。
+                candidates.append((2, delta, id))
             }
         }
-        songID = candidates.sorted { $0.0 != $1.0 ? !$0.0 : ($0.1 != $1.1 ? $0.1 < $1.1 : $0.2 < $1.2) }.first?.2
+        songID = candidates.min { ($0.rank, $0.delta, $0.id) < ($1.rank, $1.delta, $1.id) }?.id
     }
     guard let id = songID else { return [] }
     let data = try fetch("song/lyric", ["id": String(id), "lv": "-1", "kv": "-1", "tv": "-1", "rv": "-1"])
