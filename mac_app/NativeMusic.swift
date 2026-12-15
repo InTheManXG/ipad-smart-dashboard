@@ -52,7 +52,14 @@ func lyricFetch(_ path: String, _ values: [String: String]) throws -> JSONObject
     guard let result = try HTTPFetch.request(url.url!, timeout: 6) as? JSONObject, result["code"] as? Int == 200 else { throw ControlError("歌词服务暂不可用") }
     return result
 }
-func neteaseSongID(_ track: JSONObject, databaseURL: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/com.netease.163music/Documents/storage/sqlite_storage.sqlite3")) -> Int? {
+private let neteaseHistoryURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/com.netease.163music/Documents/storage/sqlite_storage.sqlite3")
+
+func neteaseSongID(_ track: JSONObject, databaseURL: URL = neteaseHistoryURL) -> Int? {
+    neteaseTrack(track, databaseURL: databaseURL)?.id
+}
+
+// 歌词和封面用同一套版本校验，不能直接取最近一条播放记录或同名专辑。
+private func neteaseTrack(_ track: JSONObject, databaseURL: URL) -> (id: Int, album: JSONObject)? {
     guard track["source"] as? String == "网易云音乐" else { return nil }
     let title = normalizeSong(track["title"] as? String ?? ""), artist = normalizeSong(track["artist"] as? String ?? "")
     let album = normalizeSong(track["album"] as? String ?? "")
@@ -75,12 +82,11 @@ func neteaseSongID(_ track: JSONObject, databaseURL: URL = FileManager.default.h
         else if number(song["id"]) != nil { embeddedID = song["id"] as? Int }
         else { embeddedID = nil }
         let artists = (song["artists"] as? [JSONObject] ?? []).map { normalizeSong($0["name"] as? String ?? "") }
-        // 历史首项不一定是当前歌曲，必须核对版本信息，避免套用同名翻唱的歌词。
         guard embeddedID == id, normalizeSong(song["name"] as? String ?? "") == title,
               artists.contains(artist) || artists.joined() == artist,
-              normalizeSong((song["album"] as? JSONObject)?["name"] as? String ?? "") == album,
+              let recordAlbum = song["album"] as? JSONObject, normalizeSong(recordAlbum["name"] as? String ?? "") == album,
               let milliseconds = number(song["duration"]), milliseconds > 0, abs(milliseconds / 1000 - duration) <= 1 else { continue }
-        return id
+        return (id, recordAlbum)
     }
     return nil
 }
@@ -272,6 +278,29 @@ func playerSnapshot(_ data: Data) throws -> JSONObject {
 }
 
 enum MusicArtwork {
+    private static func neteaseURL(_ album: JSONObject) -> URL? {
+        // 网易云历史里可能是明文 HTTP 地址。只提取已知的 CDN 分片和图片标识，重新构造 HTTPS 请求。
+        guard let raw = album["picUrl"] as? String ?? album["cover"] as? String, raw.utf8.count <= 256,
+              let parts = matches(#"\Ahttps?://p([0-9]{1,2})\.music\.126\.net/([A-Za-z0-9_-]{22}==)/([1-9][0-9]{0,19})\.jpg\z"#, raw).first else { return nil }
+        if let id = album["picId"] {
+            guard (id as? String ?? (id as? NSNumber)?.stringValue) == parts[3] else { return nil }
+        }
+        return URL(string: "https://p\(parts[1]).music.126.net/\(parts[2])/\(parts[3]).jpg?param=640y640")
+    }
+
+    static func neteaseCover(_ track: JSONObject, databaseURL: URL = neteaseHistoryURL,
+                             fetch: (URL) throws -> Data = { try HTTPFetch.requestData($0, timeout: 4, limit: 2_000_000) }) -> String? {
+        guard track["source"] as? String == "网易云音乐" else { return nil }
+        var match = neteaseTrack(track, databaseURL: databaseURL)
+        if match == nil {
+            // 切歌时媒体通知可能早于历史写入。只在后台取图线程补查一次，避免小图被整首缓存。
+            Thread.sleep(forTimeInterval: 0.5)
+            match = neteaseTrack(track, databaseURL: databaseURL)
+        }
+        guard let album = match?.album, let url = neteaseURL(album), let image = try? fetch(url) else { return nil }
+        return thumbnail(image)
+    }
+
     // 系统原图可能有几 MB。只传重新编码的小图，移除原图元数据，也限制解码尺寸。
     static func thumbnail(_ data: Data) -> String? {
         guard data.count <= 6_000_000,
@@ -321,6 +350,8 @@ enum MusicArtwork {
     }
 
     static func lookup(_ track: JSONObject, directory: URL) -> String? {
+        // 网易云交给系统的图通常只有 100 像素。先取匹配专辑的大图，失败时仍可使用系统封面。
+        if let cover = neteaseCover(track) { return cover }
         // 额外取图时可能已经切歌，先用同一份播放信息重新计算标识。
         if let data = try? media(["get", "--now"], limit: 8_000_000),
            let current = try? playerSnapshot(data), current["trackId"] as? String == track["trackId"] as? String,

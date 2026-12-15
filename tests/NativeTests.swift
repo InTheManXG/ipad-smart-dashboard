@@ -388,6 +388,32 @@ import Darwin
             }
             var otherSource = musicTrack; otherSource["source"] = "Apple Music"
             try check(neteaseSongID(otherSource, databaseURL: musicPath) == nil, "其他播放器不读取网易云历史")
+            // 使用离线图片和模拟 CDN，检查封面与歌词共用曲目校验，数据库里的地址不能直接发起请求。
+            let imagePath = "/abcdefghijklmnopqrstuv==/123456789012345678.jpg"
+            let rawImage = "http://p4.music.126.net" + imagePath
+            let sample = try Data(contentsOf: URL(fileURLWithPath: "web/apple-music.png"))
+            var requests = [URL]()
+            func loadCover(_ track: JSONObject, _ album: JSONObject) throws -> String? {
+                var song = musicSong
+                song["album"] = album.merging(["name": "You Are My Sunshine"]) { current, _ in current }
+                try musicRecords([(1, "2533578", try songText(song)), (2, "573844205", try songText(wrongVersion))])
+                return MusicArtwork.neteaseCover(track, databaseURL: musicPath) { url in requests.append(url); return sample }
+            }
+            let albumArt: JSONObject = ["picUrl": rawImage, "picId": "123456789012345678"]
+            let art = try loadCover(musicTrack, albumArt)
+            try check(art != nil && art == MusicArtwork.thumbnail(sample), "匹配的网易云专辑图也必须重新编码")
+            try check(requests.map(\.absoluteString) == ["https://p4.music.126.net" + imagePath + "?param=640y640"], "只请求 HTTPS 大图")
+            try check(MusicArtwork.neteaseCover(musicTrack, databaseURL: musicPath) { _ in throw ControlError("不可用") } == nil, "大图下载失败允许回退系统封面")
+            try check(MusicArtwork.neteaseCover(musicTrack, databaseURL: musicPath) { _ in Data("error".utf8) } == nil, "损坏的大图允许回退系统封面")
+            try check(try loadCover(otherSource, albumArt) == nil, "其他播放器不取网易云大图")
+            try check(try loadCover(musicTrack, ["name": "其他专辑", "picUrl": rawImage]) == nil, "同名歌曲不能借用其他专辑的图片")
+            try check(try loadCover(musicTrack, ["picId": "987", "picUrl": rawImage]) == nil, "图片标识与记录不一致时拒绝使用")
+            for raw in ["file:///tmp/a.jpg", "https://p4.music.126.net.invalid" + imagePath, "https://p4.music.126.net@invalid" + imagePath,
+                        "https://p4.music.126.net:443" + imagePath, rawImage + "?token=test", rawImage + "#fragment", rawImage + "\n"] {
+                try check(try loadCover(musicTrack, ["picUrl": raw]) == nil, "不能直接请求本地记录中的任意地址")
+            }
+            try check(requests.count == 1, "播放器、曲目或地址不匹配时不发起网络请求")
+            try check(try loadCover(musicTrack, ["cover": "https://p3.music.126.net" + imagePath]) == art, "兼容仅记录 cover 的专辑")
             var numericID = musicSong; numericID["id"] = 2533578
             try musicRecords([(1, "2533578", try songText(numericID))])
             try check(neteaseSongID(musicTrack, databaseURL: musicPath) == 2533578, "兼容 JSON 中的数字歌曲 ID")

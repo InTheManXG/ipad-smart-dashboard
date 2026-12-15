@@ -283,6 +283,8 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
 }
 .apple-style .music-panel>.lyric-lines{
   grid-column:7;grid-row:1/-1;align-self:stretch;height:100%;text-align:left;
+  /* 最远一行的 5px 模糊会向字外扩散。只向外扩展裁剪区，保持文字起点、行宽和换行位置。 */
+  margin-inline:-16px;padding-inline:16px;
   -webkit-mask-image:linear-gradient(transparent,#000 25%,#000 72%,transparent);
   mask-image:linear-gradient(transparent,#000 25%,#000 72%,transparent)
 }
@@ -291,7 +293,7 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
 .apple-style .lyric-line,.apple-style .lyric-line[data-details="true"]{
   display:flex;flex-direction:column;justify-content:center;gap:.13em;min-height:0;height:auto;
   padding:2.45vh 0;font-size:clamp(23px,min(3.09vw,5.1vh),66px);line-height:1.22;letter-spacing:.01em;
-  font-weight:690;color:#fff;white-space:normal;overflow-wrap:anywhere;transform:none;opacity:0
+  font-weight:690;color:#fff;white-space:normal;overflow:visible;overflow-wrap:anywhere;transform:none;opacity:0
 }
 .apple-style .lyric-original,.apple-style .lyric-extra{white-space:normal;overflow:visible}
 .apple-style .lyric-extra{font-size:.50em;font-weight:650;opacity:.96;line-height:1.24;letter-spacing:-.012em}
