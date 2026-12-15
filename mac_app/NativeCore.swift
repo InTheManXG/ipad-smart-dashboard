@@ -172,6 +172,17 @@ func configuredAppleMusicStyle(_ config: JSONObject, for layout: String? = nil) 
           let flag = config[key] as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else { return false }
     return flag.boolValue
 }
+func validatedMusicSkip(_ value: JSONObject) throws -> (enabled: Bool, seconds: Int) {
+    guard let flag = value["musicSkipEnabled"] as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID(),
+          let seconds = number(value["musicSkipSeconds"]), [5, 15, 30].contains(seconds) else {
+        throw ControlError("快退与快进设置不正确")
+    }
+    return (flag.boolValue, Int(seconds))
+}
+// 两种 Apple Music 布局共用一档时长。关闭时仍保留选择，旧配置或损坏的值一律不显示按钮。
+func configuredMusicSkip(_ config: JSONObject) -> (enabled: Bool, seconds: Int) {
+    (try? validatedMusicSkip(config)) ?? (false, 15)
+}
 // 旧配置和异常值一律保留提醒，只有明确的布尔真值才允许隐藏。
 func configuredSuppressFullMusicAttention(_ config: JSONObject) -> Bool {
     guard let flag = config["suppressFullMusicAttention"] as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else { return false }

@@ -40,9 +40,11 @@ func nativeDispatch(_ value: JSONObject) throws -> JSONObject {
         return ["ok": true]
     }
     if action == "status" {
+        let skip = configuredMusicSkip(config)
         var status: JSONObject = ["musicEnabled": config["musicEnabled"] as? Bool ?? true, "musicLayout": configuredMusicLayout(config), "publicURL": publicAddress(config), "dashboard": "已停止", "music": "已停止", "musicLogin": config["musicLogin"] as? Bool ?? true,
                                   "musicAppleStyleEnabled": configuredAppleMusicStyle(config, for: "full"),
                                   "musicPriorityAppleStyleEnabled": configuredAppleMusicStyle(config, for: "priority"),
+                                  "musicSkipEnabled": skip.enabled, "musicSkipSeconds": skip.seconds,
                                   "suppressFullMusicAttention": configuredSuppressFullMusicAttention(config),
                                   "musicTranslationEnabled": config["musicTranslationEnabled"] as? Bool ?? false, "musicPhoneticEnabled": config["musicPhoneticEnabled"] as? Bool ?? false,
                                   "appLogin": FileManager.default.fileExists(atPath: NativePaths.agents.appendingPathComponent("com.iamxg.ipad-control.plist").path)]
@@ -155,6 +157,11 @@ func nativeDispatch(_ value: JSONObject) throws -> JSONObject {
     if ["key-save", "key-delete"].contains(action) {
         var body = value; body["action"] = action == "key-save" ? "save" : "delete"
         _ = try managedKeys(body)
+    } else if action == "music-skip" {
+        // 单独更新快退与快进，避免把当前布局或其他样式偏好写回旧值。
+        let skip = try validatedMusicSkip(value)
+        config["musicSkipEnabled"] = skip.enabled; config["musicSkipSeconds"] = skip.seconds
+        try writeJSON(config, NativePaths.config); try installService(start: true)
     } else if action == "music-lyrics" {
         let options = try validatedLyricOptions(value)
         config["musicTranslationEnabled"] = options.translation; config["musicPhoneticEnabled"] = options.phonetic

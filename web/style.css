@@ -144,6 +144,8 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
 .music-source{position:absolute;top:12px;left:16px;display:flex;align-items:center;gap:7px;color:var(--muted);font-size:11px;line-height:20px;white-space:nowrap;pointer-events:none}
 /* 来源图标沿用原图比例，统一尺寸以免切换播放器时跳动。 */
 .music-source-logo{width:24px;height:24px;object-fit:contain;flex:none}.music-source-logo[hidden]{display:none}
+.music-transport{display:contents}
+.music-control[hidden]{display:none}
 /* 上下各收进 32px，按压底色避开来源标识，图标仍保持垂直居中。 */
 .music-control{grid-row:1/4;align-self:stretch;margin-block:32px;width:100%;padding:0;border:0;border-radius:12px;color:#666871;display:flex;align-items:center;justify-content:center;touch-action:manipulation}
 .music-control svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
@@ -289,6 +291,15 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
 .apple-style #music-toggle svg{width:clamp(30px,2.25vw,46px);height:clamp(30px,2.25vw,46px)}
 .apple-style #music-toggle .pause-icon{stroke-width:4.3}
 .apple-style #music-replay svg{width:21px;height:21px;fill:none;stroke-width:2}
+/* 开启快退快进才把五键放入同一行。封面较小时允许按钮向两侧伸展，保证触摸区不重叠。 */
+.apple-style .has-skip .music-transport{
+  grid-column:1/6;grid-row:5;justify-self:center;display:flex;align-items:center;justify-content:center;
+  width:clamp(220px,90%,408px);height:100%
+}
+.apple-style .has-skip .music-transport .music-control{min-width:44px;flex:1}
+.apple-style .has-skip .music-transport #music-toggle{flex:1.4}
+.apple-style .music-skip svg{width:clamp(26px,2vw,38px);height:clamp(26px,2vw,38px);stroke-width:2;fill:none}
+.apple-style .music-skip text{fill:currentColor;stroke:none;font-size:10.5px;font-weight:750;font-variant-numeric:tabular-nums}
 .apple-style .music-control:active:not(:disabled){background:#ffffff1f}
 .apple-style .music-control:focus-visible{outline-color:white;outline-offset:-3px}
 .apple-style #music-control-result{
@@ -390,6 +401,7 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
   .apple-style #music-artist{font-size:clamp(13px,2vw,20px)}
   .apple-style .music-panel>.music-timeline,.apple-style .music-source{grid-column:3/-1;grid-row:2}
   .apple-style .music-control{grid-row:3}
+  .apple-style .has-skip .music-transport{grid-column:3/-1;grid-row:3}
   .apple-style #music-previous{grid-column:4}
   .apple-style #music-toggle{grid-column:5}
   .apple-style #music-next{grid-column:6}
@@ -408,6 +420,7 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
   .apple-style #music-previous{grid-column:1}
   .apple-style #music-toggle{grid-column:2}
   .apple-style #music-next,.apple-style #music-replay{grid-column:3}
+  .apple-style .has-skip .music-transport{grid-column:1/4}
   .music-page.apple-style .music-task-lights{grid-column:1/4}
   .apple-style .music-panel>.lyric-lines{grid-column:5}
 }
@@ -426,6 +439,12 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
   .music-page.apple-style .music-task-lights{grid-column:3/6}
   .apple-style .music-panel>.music-meta{padding-right:0}
   .apple-style #music-replay{grid-column:6;grid-row:3;justify-self:center}
+  /* 窄竖屏让五键独占封面下方一行，重播移到歌名右边。 */
+  .apple-style .has-skip .music-transport{grid-column:1/-1}
+  .apple-style .has-skip #music-cover{grid-row:1/3;max-height:100%;width:auto;max-width:100%;aspect-ratio:1}
+  .apple-style .has-skip .music-meta{padding-right:46px}
+  .apple-style .has-skip #music-replay{grid-row:1;justify-self:end}
+  .music-page.apple-style .has-skip .music-task-lights{grid-column:1/-1}
 }
 
 /* 音乐优先仍占首页上方的两份高度。安全区由首页处理，封面与控件按卡片可用高度收紧。 */

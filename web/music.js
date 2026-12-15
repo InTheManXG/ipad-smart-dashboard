@@ -1,5 +1,10 @@
 const musicNode = id => document.getElementById(id);
 const lyricViewport = musicNode('lyric-viewport'), seekBar = musicNode('music-seek');
+const skipButtons = [
+  {button:musicNode('music-skip-back'), value:musicNode('music-skip-back-value'), label:'快退', direction:-1},
+  {button:musicNode('music-skip-forward'), value:musicNode('music-skip-forward-value'), label:'快进', direction:1}
+];
+let displayedSkipSeconds = 0;
 let browsingLyrics = false, followTimer, lyricPointer = null, seekPreview = null;
 let lyricButtons = false;
 let musicSnapshot = null, musicReceived = 0, musicBusy = false;
@@ -221,6 +226,21 @@ function renderLyrics(snapshot, frame, interactive = false) {
   lyricKey = key; renderedSnapshot = snapshot; lastLyricFrame = frame;
 }
 
+function renderSkipButtons(interactive) {
+  const seconds = interactive && [5, 15, 30].includes(musicSnapshot.skipSeconds) ? musicSnapshot.skipSeconds : 0;
+  const disabled = !seconds || musicControlBusy || !!seekPreview;
+  if (seconds !== displayedSkipSeconds) musicNode('music-panel').classList.toggle('has-skip', !!seconds);
+  for (const {button, value, label} of skipButtons) {
+    if (button.disabled !== disabled) button.disabled = disabled;
+    if (button.hidden !== !seconds) button.hidden = !seconds;
+    if (!seconds || seconds === displayedSkipSeconds) continue;
+    value.textContent = String(seconds);
+    button.title = `${label} ${seconds} 秒`;
+    button.setAttribute('aria-label', button.title);
+  }
+  displayedSkipSeconds = seconds;
+}
+
 function renderMusic() {
   // 未配置或已停用时不占位；启用但暂时未播放仍保留音乐区域。
   const visible = !!musicSnapshot && (musicSnapshot.enabled === true || (musicSnapshot.enabled !== false && musicSnapshot.state !== 'offline'));
@@ -229,6 +249,7 @@ function renderMusic() {
   const interactive = appleStyle && musicControlAllowed && musicSnapshot?.seekSupported === true &&
     musicSnapshot.state === 'ready' && !!musicSnapshot.trackId && musicSnapshot.duration > 0 && elapsed <= 8;
   if (seekPreview && (!interactive || seekPreview.trackId !== musicSnapshot.trackId)) clearSeek();
+  renderSkipButtons(interactive);
   const frame = lyricFrame(musicSnapshot, elapsed, seekPreview?.position);
   if (musicSnapshot !== renderedSnapshot || !lastLyricFrame || frame.state !== lastLyricFrame.state) renderArtwork(musicSnapshot, frame);
   // 仅按已知来源选本地图标，切换播放器和断线时不残留上一来源的标识。
@@ -330,6 +351,15 @@ async function controlMusic(action, position) {
 }
 for (const action of ['previous', 'replay', 'next']) musicNode(`music-${action}`).onclick = () => controlMusic(action);
 musicNode('music-toggle').onclick = () => controlMusic(musicSnapshot?.playing ? 'pause' : 'play');
+for (const {button, direction} of skipButtons) {
+  button.onclick = () => {
+    if (button.hidden || button.disabled || seekBar.hidden || seekPreview) return;
+    // 播放中要按点击时的进度计算，不能从上一次轮询的旧位置起跳。沿用拖动定位以保留暂停状态。
+    const elapsed = (performance.now() - musicReceived) / 1000;
+    const {position} = lyricFrame(musicSnapshot, elapsed);
+    if (Number.isFinite(position)) return controlMusic('seek', seekPosition(position + direction * displayedSkipSeconds));
+  };
+}
 
 function stopBrowsing() {
   clearTimeout(followTimer);

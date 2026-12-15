@@ -36,7 +36,6 @@
   <img id="music-backdrop" alt="" aria-hidden="true" hidden>
   <img id="music-cover" alt="" hidden>
   <div class="music-source" aria-label="音乐来源"><img id="music-source-logo" class="music-source-logo" alt="" aria-hidden="true" width="24" height="24" hidden><span id="music-source">音乐播放器</span></div>
-  <button id="music-previous" class="music-control" type="button" aria-label="上一曲" title="上一曲" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5v14M18 5l-9 7 9 7z"/></svg></button>
   <button id="music-replay" class="music-control" type="button" aria-label="重播" title="从头播放" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10a8 8 0 1 1 1 7M4 4v6h6"/></svg></button>
   <div class="music-meta"><h2 id="music-title">等待音乐响起</h2><p id="music-artist">在 Mac 上播放音乐，歌词会出现在这里</p></div>
   <div class="music-timeline">
@@ -46,8 +45,17 @@
     <span id="music-duration" class="music-time" aria-label="总时长">--:--</span>
   </div>
   <div id="lyric-viewport" class="lyric-lines" aria-live="off"><div id="lyric-track"><p class="lyric-line active">♪</p></div></div>
-  <button id="music-toggle" class="music-control" type="button" aria-label="播放" title="播放" data-playing="false" disabled><svg class="play-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m8 5 11 7-11 7z"/></svg><svg class="pause-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14M16 5v14"/></svg></button>
-  <button id="music-next" class="music-control" type="button" aria-label="下一曲" title="下一曲" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 5v14M6 5l9 7-9 7z"/></svg></button>
+  <div class="music-transport">
+    <button id="music-skip-back" class="music-control music-skip" type="button" aria-label="快退" hidden disabled>
+      <svg viewBox="0 0 28 28" aria-hidden="true"><path transform="translate(28 0) scale(-1 1)" d="M19 6.8A10.25 10.25 0 1 1 14 5.5M10.6 2.1 14 5.5l-3.4 3.4"/><text id="music-skip-back-value" x="14" y="19.5" text-anchor="middle"></text></svg>
+    </button>
+    <button id="music-previous" class="music-control" type="button" aria-label="上一曲" title="上一曲" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5v14M18 5l-9 7 9 7z"/></svg></button>
+    <button id="music-toggle" class="music-control" type="button" aria-label="播放" title="播放" data-playing="false" disabled><svg class="play-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m8 5 11 7-11 7z"/></svg><svg class="pause-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14M16 5v14"/></svg></button>
+    <button id="music-next" class="music-control" type="button" aria-label="下一曲" title="下一曲" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 5v14M6 5l9 7-9 7z"/></svg></button>
+    <button id="music-skip-forward" class="music-control music-skip" type="button" aria-label="快进" hidden disabled>
+      <svg viewBox="0 0 28 28" aria-hidden="true"><path d="M19 6.8A10.25 10.25 0 1 1 14 5.5M10.6 2.1 14 5.5l-3.4 3.4"/><text id="music-skip-forward-value" x="14" y="19.5" text-anchor="middle"></text></svg>
+    </button>
+  </div>
   <a id="music-task-lights" class="music-task-lights" href="#home" aria-label="返回工作看板">
     <span id="music-running" class="running"></span>
     <span id="music-done" class="done"></span>

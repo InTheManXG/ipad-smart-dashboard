@@ -229,6 +229,32 @@ func TestMusicProgressAndOfflineLayout(t *testing.T) {
 	}
 }
 
+func TestMusicSkipSeconds(t *testing.T) {
+	song := musicTestSnapshot()
+	song["layout"], song["appleStyleEnabled"], song["seekSupported"] = "priority", true, true
+	for _, seconds := range []float64{5, 15, 30} {
+		song["skipSeconds"] = seconds
+		if snapshot, err := validateMusic(song); err != nil || snapshot["skipSeconds"] != seconds {
+			t.Fatalf("未保留快退快进秒数 %v", seconds)
+		}
+	}
+	for _, invalid := range []any{nil, true, "15", 0, 5.5, 10, math.Inf(1)} {
+		song["skipSeconds"] = invalid
+		if _, err := validateMusic(song); err == nil {
+			t.Fatalf("接受了非法跳转秒数 %v", invalid)
+		}
+	}
+	song["skipSeconds"] = 15
+	for _, key := range []string{"seekSupported", "appleStyleEnabled", "skipSeconds"} {
+		previous := song[key]
+		delete(song, key)
+		if snapshot, err := validateMusic(song); err != nil || snapshot["skipSeconds"] != nil {
+			t.Fatalf("缺少 %s 时不能开启快退快进", key)
+		}
+		song[key] = previous
+	}
+}
+
 func TestMusicSeek(t *testing.T) {
 	m := NewMusic()
 	song := musicTestSnapshot()

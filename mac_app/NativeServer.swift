@@ -240,7 +240,8 @@ final class NativeBackend {
         let enabled = config["musicEnabled"] as? Bool ?? true
         let layout = configuredMusicLayout(config)
         music.setEnabled(enabled)
-        music.setLayout(layout, appleStyle: configuredAppleMusicStyle(config))
+        let skip = configuredMusicSkip(config)
+        music.setLayout(layout, appleStyle: configuredAppleMusicStyle(config), skipSeconds: skip.enabled ? skip.seconds : nil)
         music.setLyricOptions(translation: config["musicTranslationEnabled"] as? Bool ?? false, phonetic: config["musicPhoneticEnabled"] as? Bool ?? false)
         // 只同步当前布局下生效的值，保留用户切回全屏音乐时的偏好。
         lock.lock(); defer { lock.unlock() }

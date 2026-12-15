@@ -1030,6 +1030,14 @@ import Darwin
             try check(player.snapshot()["seekSupported"] == nil && !seek("seek", 1), "未启用苹果样式不发送进度命令")
             player.setLayout("priority", appleStyle: true)
             try check(player.snapshot()["seekSupported"] as? Bool == true, "音乐优先上报定位能力")
+            try check(player.snapshot()["skipSeconds"] == nil, "默认关闭快退快进，不影响进度条")
+            for layout in ["full", "priority", "standard"] {
+                player.setLayout(layout, appleStyle: true, skipSeconds: 5)
+                try check(player.snapshot()["skipSeconds"] as? Int == (layout == "standard" ? nil : 5), "仅两种苹果样式下发跳转时长")
+            }
+            player.setLayout("full", appleStyle: false, skipSeconds: 30)
+            try check(player.snapshot()["skipSeconds"] == nil, "退出苹果样式时不显示快退快进")
+            player.setLayout("priority", appleStyle: true, skipSeconds: 15)
             for position in [true, "2", -1, 120, 200, Double.nan, Double.infinity, NSNull()] as [Any] {
                 try check(!seek("seek", position) && commands.isEmpty, "非法位置不能发送给播放器")
             }
@@ -1076,6 +1084,26 @@ import Darwin
             }
         }
         try check(configuredMusicLayout([:]) == "standard", "旧配置默认使用标准音乐布局")
+        do {
+            try check(configuredMusicSkip([:]) == (false, 15), "升级默认关闭快退快进，首次选择 15 秒")
+            for seconds in [5, 15, 30] {
+                for enabled in [false, true] {
+                    let settings: JSONObject = ["musicSkipEnabled": enabled, "musicSkipSeconds": seconds]
+                    let saved = try jsonObject(jsonData(settings))
+                    try check(configuredMusicSkip(saved) == (enabled, seconds), "开关和时长重启后仍保留")
+                }
+            }
+            for invalid in [1, "true", NSNull()] as [Any] {
+                try rejects("快退快进开关必须是布尔值") {
+                    _ = try validatedMusicSkip(["musicSkipEnabled": invalid, "musicSkipSeconds": 5])
+                }
+            }
+            for invalid in [true, 0, "15", 5.5, 10, 60, Double.nan, NSNull()] as [Any] {
+                let settings: JSONObject = ["musicSkipEnabled": true, "musicSkipSeconds": invalid]
+                try rejects("只能保存规定的三档秒数") { _ = try validatedMusicSkip(settings) }
+                try check(!configuredMusicSkip(settings).enabled, "异常配置不能开启快退快进")
+            }
+        }
         do {
             var settings: JSONObject = ["musicLayout": "full", "musicAppleStyleEnabled": true]
             try check(!configuredSuppressFullMusicAttention(settings), "升级后全屏音乐仍应默认弹窗")

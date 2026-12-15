@@ -400,6 +400,7 @@ final class NativeMusic {
     private var value: JSONObject = ["state": "offline"], received = 0.0, enabled = true
     private var layout = "standard"
     private var appleStyle = false
+    private var skipSeconds: Int?
     private let lookupArtwork: (JSONObject, URL) -> String?
     private var artworkID: String?, artwork: String?, artworkLoading = false
     private var retryArtworkAt = Date.distantPast
@@ -421,10 +422,11 @@ final class NativeMusic {
         enabled = next
         if !next { value = ["state": "offline"]; artworkID = nil; artwork = nil }
     }
-    func setLayout(_ next: String, appleStyle: Bool = false) {
+    func setLayout(_ next: String, appleStyle: Bool = false, skipSeconds: Int? = nil) {
         lock.lock(); defer { lock.unlock() }
         layout = (try? validatedMusicLayout(next)) ?? "standard"
         self.appleStyle = appleMusicStyleKey(for: layout) != nil && appleStyle
+        self.skipSeconds = skipSeconds
         if !self.appleStyle { artworkID = nil; artwork = nil }
     }
     func setLyricOptions(translation: Bool, phonetic: Bool) { lock.lock(); translationEnabled = translation; phoneticEnabled = phonetic; lock.unlock() }
@@ -436,7 +438,11 @@ final class NativeMusic {
         result["enabled"] = enabled; result["layout"] = layout
         result["appleStyleEnabled"] = appleStyle
         // 旧版控制台不会上报此能力，网页仍可显示它的进度，但不能向它发送定位指令。
-        if appleStyle && result["state"] as? String == "ready" { result["seekSupported"] = true }
+        if appleStyle && result["state"] as? String == "ready" {
+            result["seekSupported"] = true
+            // 缺省代表关闭，拖动进度和点击歌词仍然可用。
+            if let skipSeconds { result["skipSeconds"] = skipSeconds }
+        }
         if appleStyle, let id = result["trackId"] as? String, id == artworkID, id != knownArtwork {
             result["artwork"] = artwork
         }

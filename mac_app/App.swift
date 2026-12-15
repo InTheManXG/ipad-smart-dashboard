@@ -30,6 +30,8 @@ struct PairedScreen: Identifiable {
     @Published var musicLayout = "standard"
     @Published var musicAppleStyleEnabled = false
     @Published var musicPriorityAppleStyleEnabled = false
+    @Published var musicSkipEnabled = false
+    @Published var musicSkipSeconds = 15
     @Published var suppressFullMusicAttention = false
     @Published var musicTranslationEnabled = false
     @Published var musicPhoneticEnabled = false
@@ -97,6 +99,8 @@ struct PairedScreen: Identifiable {
             self.musicLayout = result["musicLayout"] as? String ?? "standard"
             self.musicAppleStyleEnabled = result["musicAppleStyleEnabled"] as? Bool ?? false
             self.musicPriorityAppleStyleEnabled = result["musicPriorityAppleStyleEnabled"] as? Bool ?? false
+            self.musicSkipEnabled = result["musicSkipEnabled"] as? Bool ?? false
+            self.musicSkipSeconds = result["musicSkipSeconds"] as? Int ?? 15
             self.suppressFullMusicAttention = result["suppressFullMusicAttention"] as? Bool ?? false
             self.musicTranslationEnabled = result["musicTranslationEnabled"] as? Bool ?? false
             self.musicPhoneticEnabled = result["musicPhoneticEnabled"] as? Bool ?? false
@@ -134,6 +138,13 @@ struct PairedScreen: Identifiable {
         await perform(["action": "music-layout", "layout": layout, "appleStyleEnabled": enabled], success: "音乐样式已更新") { _ in
             if layout == "priority" { self.musicPriorityAppleStyleEnabled = enabled }
             else { self.musicAppleStyleEnabled = enabled }
+        }
+    }
+
+    func setMusicSkip(enabled: Bool, seconds: Int) async {
+        await perform(["action": "music-skip", "musicSkipEnabled": enabled, "musicSkipSeconds": seconds], success: "快退与快进设置已更新") { _ in
+            self.musicSkipEnabled = enabled
+            self.musicSkipSeconds = seconds
         }
     }
 
@@ -311,6 +322,23 @@ struct ControlView: View {
         }
     }
 
+    @ViewBuilder var musicSkipSettings: some View {
+        Toggle("显示快退和快进按钮", isOn: Binding(get: { model.musicSkipEnabled }, set: { enabled in
+            Task { await model.setMusicSkip(enabled: enabled, seconds: model.musicSkipSeconds) }
+        })).toggleStyle(.switch)
+        if model.musicSkipEnabled {
+            Picker("每次跳转", selection: Binding(get: { model.musicSkipSeconds }, set: { seconds in
+                Task { await model.setMusicSkip(enabled: true, seconds: seconds) }
+            })) {
+                ForEach([5, 15, 30], id: \.self) { seconds in
+                    Text("\(seconds) 秒").tag(seconds)
+                }
+            }.pickerStyle(.segmented)
+            Text("音乐优先和全屏音乐共用此设置。暂停时跳转会保持暂停。")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     var musicSettings: some View {
         VStack(alignment: .leading, spacing: 18) {
             GroupBox("音乐与歌词") {
@@ -343,6 +371,9 @@ struct ControlView: View {
                         })).toggleStyle(.switch)
                         Text("音乐优先和全屏音乐分别记住这个开关。所有播放器都可使用，背景随专辑封面变色，缺少封面时显示播放器图标。")
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        if layout == "priority" ? model.musicPriorityAppleStyleEnabled : model.musicAppleStyleEnabled {
+                            musicSkipSettings
+                        }
                     }
                     if model.musicLayout == "full" {
                         Toggle("全屏音乐时隐藏「需要我」弹窗", isOn: Binding(get: { model.suppressFullMusicAttention }, set: { enabled in

@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const assert = require('node:assert/strict');
 const nodes = new Map();
 const permissionMessage = '控制台尚未允许此网页控制 Mac，请在 Mac「iPad 控制台 → 连接与配对」中开启「允许控制此 Mac」。';
-const node = () => ({textContent:'',className:'',classList:{toggle(name,on){this[name]=on;}},style:{},dataset:{},children:[],offsetTop:0,offsetHeight:32,getAttribute(name){return this[name] ?? null;},setAttribute(name,value){this[name]=value;this.attributeWrites=(this.attributeWrites||0)+1;},replaceChildren(...children){this.children=children;},append(child){if(child.parentElement)child.parentElement.children=child.parentElement.children.filter(item=>item!==child);child.parentElement=this;this.children.push(child);}});
+const node = () => ({textContent:'',className:'',classList:{toggle(name,on){this[name]=on;}},style:{},dataset:{},children:[],offsetTop:0,offsetHeight:32,getAttribute(name){return this[name] ?? null;},setAttribute(name,value){this[name]=value;this.attributeWrites=(this.attributeWrites||0)+1;},removeAttribute(name){delete this[name];},replaceChildren(...children){this.children=children;},append(child){if(child.parentElement)child.parentElement.children=child.parentElement.children.filter(item=>item!==child);child.parentElement=this;this.children.push(child);}});
 const layoutEvents = [], windowEvents = new Map();
 const context = vm.createContext({document:{hidden:false,addEventListener(){},createElement:node,getElementById(id){if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);}},window:{addEventListener(name,handler){windowEvents.set(name,handler);},dispatchEvent(event){layoutEvents.push(event.type);}},Event,sessionStorage:{getItem(){return '';}},localStorage:{getItem(){return '';},setItem(){},removeItem(){}},performance:{now(){return 0;}},setInterval(){},requestAnimationFrame(){},setTimeout,clearTimeout,AbortController});
 context.controlRequiredMessage = permissionMessage;
@@ -361,6 +361,64 @@ for (const [layout,offset] of [['standard',280],['priority',360],['full',440]]) 
       bar.onpointerdown(pointer); bar.onpointerup(pointer);
       assert.equal(sent.length,2,'只读、旧版或标准样式不开启定位');
     }
+  }
+  // 两端的秒数按钮共用一档，关闭、只读和旧版设备都不改变原控制栏。
+  {
+    const back = nodes.get('music-skip-back'), forward = nodes.get('music-skip-forward');
+    const styled = {...song,appleStyleEnabled:true,seekSupported:true,controlAllowed:true,playing:false,position:40.25};
+    const sent = [];
+    let current = styled;
+    context.fetch = async (url, options) => {
+      if (!url.endsWith('/control')) return {ok:true,json:async()=>current};
+      const cmd = JSON.parse(options.body);
+      sent.push(cmd);
+      current = {...current,position:cmd.position};
+      return {ok:true,json:async()=>({ok:true,snapshot:current})};
+    };
+    await context.refreshMusic();
+    assert.ok(back.hidden && forward.hidden && !nodes.get('music-seek').hidden);
+    for (const seconds of [5,15,30]) {
+      current = {...styled,layout:seconds===5?'priority':'full',skipSeconds:seconds};
+      await context.refreshMusic();
+      assert.ok(!back.hidden && !forward.hidden && nodes.get('music-panel').classList['has-skip']);
+      assert.equal(back['aria-label'],'快退 '+seconds+' 秒');
+      assert.equal(forward['aria-label'],'快进 '+seconds+' 秒');
+      assert.equal(nodes.get('music-skip-forward-value').textContent,String(seconds));
+      const jumping = forward.onclick();
+      assert.ok(back.disabled && forward.disabled);
+      await back.onclick();
+      await jumping;
+      assert.deepEqual(sent.at(-1),{action:'seek',trackId:song.trackId,position:40.25+seconds});
+      await back.onclick();
+      assert.equal(sent.at(-1).position,40.25);
+      assert.equal(nodes.get('music-toggle').dataset.playing,'false');
+    }
+    assert.equal(sent.length,6,'等待定位回执时不重复发送');
+    current = {...styled,playing:true,skipSeconds:15};
+    await context.refreshMusic();
+    now += 750;
+    await forward.onclick();
+    assert.equal(sent.at(-1).position,56,'播放中从点击瞬间的进度跳转');
+    current = {...styled,position:2,skipSeconds:30};
+    await context.refreshMusic();
+    await back.onclick();
+    assert.equal(sent.at(-1).position,0);
+    current = {...current,position:98};
+    await context.refreshMusic();
+    await forward.onclick();
+    assert.equal(sent.at(-1).position,99.75,'快进到末尾保留本曲最后一小段');
+    const bar = nodes.get('music-seek'), pointer = {button:0,isPrimary:true,pointerId:7,clientX:42};
+    bar.onpointerdown(pointer); await back.onclick(); bar.onpointercancel(pointer);
+    now += 8100;
+    await back.onclick();
+    for (const change of [{skipSeconds:undefined},{skipSeconds:'5'},{skipSeconds:10},{controlAllowed:false},
+                          {seekSupported:false},{layout:'standard'},{appleStyleEnabled:false},{state:'offline'}]) {
+      current = {...styled,skipSeconds:15,...change};
+      await context.refreshMusic();
+      assert.ok(back.hidden && forward.hidden && !nodes.get('music-panel').classList['has-skip']);
+      await forward.onclick();
+    }
+    assert.equal(sent.length,9,'拖动、过期和不支持的快照不能触发跳转');
   }
   // 模拟往返一秒的网络，服务端进度为请求中点的位置。
   context.fetch = async () => {now += 1000; return {ok:true,json:async()=>({...song,controlAllowed:true,position:25})};};

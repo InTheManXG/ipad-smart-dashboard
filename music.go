@@ -88,6 +88,14 @@ func validateMusic(value any) (Object, error) {
 			}
 			result["seekSupported"] = supported
 		}
+		// 快退与快进复用进度定位。旧版设备没有秒数字段时维持原来的控制栏。
+		if raw, exists := input["skipSeconds"]; exists && result["seekSupported"] == true {
+			seconds, ok := number(raw)
+			if !ok || (seconds != 5 && seconds != 15 && seconds != 30) {
+				return nil, fail(400, "invalid_request")
+			}
+			result["skipSeconds"] = seconds
+		}
 		if raw, exists := input["album"]; exists {
 			album, ok := raw.(string)
 			if !ok || utf8.RuneCountInString(album) > 300 {
