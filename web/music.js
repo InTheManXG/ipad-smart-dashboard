@@ -1,6 +1,6 @@
 const musicNode = id => document.getElementById(id);
 let musicSnapshot = null, musicReceived = 0, musicBusy = false;
-let lyricKey = '', renderedSnapshot = null, lastLyricFrame = null;
+let lyricKey = '', renderedSnapshot = null, lastLyricFrame = null, lyricCenter = 0;
 const lyricAnimations = [];
 let musicControlBusy = false, musicRevision = 0;
 let musicControlAllowed = false;
@@ -89,29 +89,31 @@ function musicTime(seconds) {
   return `${minutes}:${String(total % 60).padStart(2, '0')}`;
 }
 
-// 只在自然换句时记录可见行的屏幕位置。若上一次移动还没结束，从眼下的位置继续。
+// 通常各行只需平移两个中心点的差值。仅在动画被打断时，才逐行读取尚未落稳的位置。
 function lyricOrigins(track, active) {
   const rows = [];
   if (!track.children[active]?.animate || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return rows;
+  const interrupted = lyricAnimations.some(motion => motion.pending || motion.playState === 'running');
   // 上一帧最远的淡出行也要跟随，长歌词始终只处理相邻的几行。
   for (let i = Math.max(0, active - 4); i <= active + 3 && i < track.children.length; i++) {
     const line = track.children[i];
-    rows.push({line, top:line.getBoundingClientRect().top, offset:i - active});
+    rows.push({line, top:interrupted ? line.getBoundingClientRect().top : null, offset:i - active});
   }
   return rows;
 }
 
-function animateLyricRows(rows, remaining) {
+function animateLyricRows(rows, distance, remaining) {
   // 先一次读完落点，再交给浏览器合成。原文、翻译和发音共用同一行的位移。
-  const distances = rows.map(({line, top}) => top - line.getBoundingClientRect().top);
-  // 上方先走，当前句随后，下方逐行跟上。密集短句按剩余时间压缩整段过渡。
-  const duration = 560, stagger = 60;
-  const scale = Math.min(1, remaining * 1000 / (duration + 5 * stagger));
+  const distances = rows.map(({line, top}) => top === null ? distance : top - line.getBoundingClientRect().top);
+  // 当前句高亮时立即起步。上方各行提前落位，下方依次跟上，短句压缩整段过渡。
+  const duration = 560, stagger = 50;
+  const scale = Math.min(1, remaining * 1000 / (duration + 3 * stagger));
   rows.forEach(({line, offset}, i) => {
+    const lead = Math.max(0, Math.min(2, -offset));
     const motion = line.animate([
       {transform:`translateY(${distances[i]}px)`}, {transform:'translateY(0px)'}
-    ], {duration:duration * scale, delay:Math.max(0, offset + 2) * stagger * scale,
-        easing:'cubic-bezier(.24,.04,.25,1.01)', fill:'backwards'});
+    ], {duration:(duration - lead * stagger) * scale, delay:Math.max(0, offset) * stagger * scale,
+        easing:`cubic-bezier(.24,${.18 + lead * .16},.25,1)`, fill:'backwards'});
     lyricAnimations.push(motion);
   });
 }
@@ -167,20 +169,26 @@ function renderLyrics(snapshot, frame) {
     // 拖动、切歌、旋转、切换样式时立即定位，不能留下上一句尚未开始的延时动画。
     for (const motion of lyricAnimations) motion.cancel();
     lyricAnimations.length = 0;
-    for (let i = 0; i < track.children.length; i++) {
+    // 自然换句只会影响新旧两组相邻行。跳转或布局变化时再清理远处的旧焦点。
+    const start = smooth ? Math.max(0, active - 4) : 0;
+    const end = smooth ? Math.min(track.children.length, active + 4) : track.children.length;
+    for (let i = start; i < end; i++) {
       const line = track.children[i], distance = Math.abs(i - active);
-      line.className = i === active ? 'lyric-line active' : 'lyric-line';
+      const className = i === active ? 'lyric-line active' : 'lyric-line';
+      if (line.className !== className) line.className = className;
       // 老款 iPad 仅对当前句附近几行做模糊，避免整首歌词都创建滤镜层。
       if (appleStyle && distance > 0 && distance <= 3) line.dataset.distance = String(distance);
-      else delete line.dataset.distance;
+      else if (line.dataset.distance !== undefined) delete line.dataset.distance;
     }
   }
   if (appleStyle || track.dataset.details === 'true') {
     // 附加语言行高度各不相同，按真实位置居中，不能继续按固定行距滚动。
     if (reposition) {
       const current = track.children[active];
-      track.style.transform = `translateY(${-current.offsetTop - current.offsetHeight / 2}px)`;
-      if (origins?.length) animateLyricRows(origins, (snapshot.lines[active]?.time ?? Infinity) - frame.position);
+      const center = current.offsetTop + current.offsetHeight / 2;
+      track.style.transform = `translateY(${-center}px)`;
+      if (origins?.length) animateLyricRows(origins, center - lyricCenter, (snapshot.lines[active]?.time ?? Infinity) - frame.position);
+      lyricCenter = center;
     }
   } else track.style.transform = `translateY(calc(${1 - active} * var(--lyric-step)))`;
   lyricKey = key; renderedSnapshot = snapshot; lastLyricFrame = frame;
@@ -208,8 +216,12 @@ function renderMusic() {
     if (node.textContent !== value) node.textContent = value;
   }
   // 无歌词也显示真实播放进度；断线清零，不能继续推演旧歌曲的位置。
-  musicNode('music-progress').max = frame.duration > 0 ? frame.duration : 1;
-  musicNode('music-progress').value = Number.isFinite(frame.position) ? frame.position : 0;
+  const progress = musicNode('music-progress');
+  const total = frame.duration > 0 ? frame.duration : 1;
+  const position = Number.isFinite(frame.position) ? frame.position : 0;
+  // 播放中通常只有进度变化，避免逐帧重写总时长或暂停时重复触发绘制。
+  if (progress.max !== total) progress.max = total;
+  if (progress.value !== position) progress.value = position;
   const available = musicControlAllowed && Number.isFinite(frame.position) && !!musicSnapshot?.trackId;
   for (const action of ['previous', 'replay', 'toggle', 'next']) musicNode(`music-${action}`).disabled = musicControlBusy || !available;
   const notice = musicNode('music-control-result');

@@ -256,7 +256,9 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
 .apple-style #music-title{font-size:clamp(16px,1.1vw,23px);line-height:1.26;font-weight:650}
 .apple-style #music-artist{font-size:clamp(13px,.98vw,20px);line-height:1.32;font-weight:500}
 .apple-style .music-panel>.music-timeline{
-  grid-column:1/6;grid-row:4;display:grid;width:100%;grid-template-columns:1fr 1fr;row-gap:5px
+  grid-column:1/6;grid-row:4;display:grid;width:100%;grid-template-columns:1fr 1fr;row-gap:5px;
+  /* 进度条逐帧变化，时间每秒跳字。单独合成这块小区域，避免 WebKit 连带重绘模糊背景和歌词。 */
+  will-change:transform
 }
 .apple-style #music-progress{grid-column:1/-1;grid-row:1;width:100%;height:clamp(4px,.6vh,7px)}
 .apple-style .music-time{grid-row:2;font-size:clamp(11px,.73vw,15px);font-weight:500}

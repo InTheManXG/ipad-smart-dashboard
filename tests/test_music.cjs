@@ -108,14 +108,17 @@ const song = {state:'ready',enabled:true,layout:'full',trackId:'a'.repeat(64),ti
   context.window.matchMedia = () => ({matches:reduced});
   context.applyMusicLayout(true,'full',true);
   draw(7.9);
-  let top = 0;
+  let top = 0, measured = 0;
   for (const line of track.children) {
     line.offsetTop = top;
     line.offsetHeight = top % 3 === 0 ? 88 : 104;
     top += line.offsetHeight;
-    line.getBoundingClientRect = () => ({top:line.offsetTop + parseFloat(track.style.transform.slice(11))});
+    line.getBoundingClientRect = () => {
+      measured++;
+      return {top:line.offsetTop + parseFloat(track.style.transform.slice(11)) + (line.movingOffset || 0)};
+    };
     line.animate = (keys,options) => {
-      const task = {line,keys,options,cancel(){this.cancelled=true;}};
+      const task = {line,keys,options,playState:'finished',cancel(){this.cancelled=true;line.movingOffset=0;}};
       motions.push(task);
       return task;
     };
@@ -126,19 +129,33 @@ const song = {state:'ready',enabled:true,layout:'full',trackId:'a'.repeat(64),ti
   const delta = (track.children[4].offsetHeight + track.children[5].offsetHeight) / 2;
   assert.equal(current.keys[0].transform,`translateY(${delta}px)`,'从原来的显示位置衔接');
   assert.equal(current.line.children.length,2,'原文和发音同一组移动');
-  assert.deepEqual(motions.slice(2).map(m=>m.options.delay),[0,60,120,180,240,300],'按画面顺序错开起步');
+  assert.equal(current.options.delay,0,'高亮与当前句位移同时开始');
+  assert.equal(measured,0,'上一句已落稳时不逐行读取屏幕坐标');
+  assert.ok(motions[2].options.duration < motions[3].options.duration && motions[3].options.duration < current.options.duration,'上方歌词依次提前落位');
+  assert.deepEqual(motions.slice(4).map(m=>m.options.delay),[0,50,100,150],'当前句下方逐行跟随');
   assert.equal(current.options.fill,'backwards','延迟期间保持起点');
+  assert.equal(track.children[1].dataset.distance,undefined,'离开可见范围的行释放模糊层');
+  assert.equal(track.children[8].dataset.distance,'3','进入可见范围的行接上模糊层');
   draw(8.02);
   assert.equal(motions.length,8,'轮询不重启动画');
   assert.ok(!current.cancelled);
+  // 进度在句尾提前对齐到下一句，正在移动的行接着当前位置走，不能突然退回。
+  draw(9.92);
+  current.playState = 'running';
+  current.line.movingOffset = 13;
+  draw(10.01);
+  const resumed = motions.slice(8).find(m=>m.line===current.line);
+  const nextDelta = (track.children[5].offsetHeight + track.children[6].offsetHeight) / 2;
+  assert.equal(resumed.keys[0].transform,`translateY(${nextDelta+13}px)`,'被打断时从屏幕上的位置续接');
+  assert.equal(motions.length,16);
   draw(16);
   assert.ok(motions.every(m=>m.cancelled),'跳转时取消未结束的动画');
   reduced = true;
   draw(17.9); draw(18.01);
-  assert.equal(motions.length,8,'减少动态效果时直接定位');
+  assert.equal(motions.length,16,'减少动态效果时直接定位');
   reduced = false;
   draw(19.9); draw(20.01,{playing:false});
-  assert.equal(motions.length,8,'暂停拖动时直接定位');
+  assert.equal(motions.length,16,'暂停拖动时直接定位');
   motions.length = 0;
   draw(21.9); draw(22.01);
   assert.ok(motions.length>0 && motions.every(m=>m.options.duration + m.options.delay <= 390.01),'密集短句在下次换句前落稳');
@@ -184,6 +201,20 @@ assert.equal(nodes.get('music-source').textContent,'Apple Music');
 assert.equal(nodes.get('music-source-logo').hidden,false,'Apple Music 暂停时保留图标');
 assert.equal(nodes.get('music-source-logo').src,'./apple-music.png');
 assert.equal(nodes.get('music-progress').value,5.4);
+{
+  // 相同进度的暂停帧只需保留现有控件，不能反复写入触发 WebKit 重绘。
+  const progress = nodes.get('music-progress');
+  const snapshot = {max:progress.max,value:progress.value};
+  const writes = [];
+  for (const key of Object.keys(snapshot)) {
+    Object.defineProperty(progress,key,{configurable:true,get:()=>snapshot[key],set:value=>{writes.push(key);snapshot[key]=value;}});
+  }
+  vm.runInContext('renderMusic(); renderMusic()',context);
+  assert.deepEqual(writes,[]);
+  vm.runInContext('musicSnapshot = {...testSong, position:5.6}; renderMusic()',context);
+  assert.deepEqual(writes,['value'],'进度更新不重写总时长');
+  for (const key of Object.keys(snapshot)) Object.defineProperty(progress,key,{value:snapshot[key],writable:true});
+}
 assert.equal(nodes.get('lyric-track').children[2].className,'lyric-line active','Apple Music 按歌曲进度定位歌词');
 const iconWrites = nodes.get('music-source-logo').attributeWrites;
 vm.runInContext('renderMusic(); renderMusic()',context);
