@@ -1,11 +1,76 @@
 package main
 
 import (
+	"bytes"
+	"encoding/base64"
+	"image"
+	"image/jpeg"
 	"math"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestMusicArtworkExchange(t *testing.T) {
+	// 同一设备的同一首歌只传一次图片，不同浏览器独立获取，切歌必须清除。
+	f := newHTTPFixture(t, "pairing")
+	device := f.register()
+	screen, _ := f.pair(device, "iPad")
+	song := musicTestSnapshot()
+	song["layout"], song["appleStyleEnabled"], song["album"] = "full", true, "专辑"
+	upload := func() Object {
+		return httpObject(t, f.call("POST", "/api/device/exchange", Object{"music": song}, device, 200))
+	}
+	read := func() Object {
+		return httpObject(t, f.call("GET", "/api/music", nil, screen, 200))
+	}
+	if upload()["requestArtwork"] != song["trackId"] {
+		t.Fatal("中继没有请求当前曲目封面")
+	}
+	cover := func(size int) string {
+		var buf bytes.Buffer
+		if err := jpeg.Encode(&buf, image.NewGray(image.Rect(0, 0, size, size)), nil); err != nil {
+			t.Fatal(err)
+		}
+		return base64.StdEncoding.EncodeToString(buf.Bytes())
+	}
+	for _, invalid := range []any{"https://example.org/photo", "AAAA", 1, strings.Repeat("A", 196612), cover(641)} {
+		song["artwork"] = invalid
+		if _, err := validateMusic(song); err == nil {
+			t.Fatal("拒绝非 JPEG、过大和远程资源")
+		}
+	}
+	art := cover(640)
+	song["artwork"] = art
+	if upload()["requestArtwork"] != nil || read()["artwork"] != art || read()["album"] != "专辑" {
+		t.Fatal("首次读取没有得到完整专辑信息")
+	}
+	delete(song, "artwork")
+	screen["X-Music-Artwork"] = song["trackId"].(string)
+	if upload()["requestArtwork"] != nil || read()["artwork"] != nil {
+		t.Fatal("同曲目重复传图")
+	}
+	delete(screen, "X-Music-Artwork")
+	if read()["artwork"] != art {
+		t.Fatal("单个网页省略图片不能清除其他网页的封面")
+	}
+	song["trackId"] = strings.Repeat("b", 64)
+	if upload()["requestArtwork"] != song["trackId"] || read()["artwork"] != nil {
+		t.Fatal("切歌后保留了上一首封面")
+	}
+	song["artwork"], song["layout"] = art, "priority"
+	if upload()["requestArtwork"] != nil || read()["artwork"] != nil || read()["appleStyleEnabled"] == true {
+		t.Fatal("非全屏布局保留了新样式")
+	}
+	song["layout"], song["appleStyleEnabled"] = "full", false
+	if upload()["requestArtwork"] != nil || read()["artwork"] != nil {
+		t.Fatal("关闭样式后仍在传图")
+	}
+	song["appleStyleEnabled"] = "true"
+	if _, err := validateMusic(song); err == nil {
+		t.Fatal("样式开关必须为布尔值")
+	}
+}
 
 func musicTestSnapshot() Object {
 	return Object{"state": "ready", "trackId": strings.Repeat("a", 64), "title": "测试歌曲", "artist": "歌手", "source": "播放器",

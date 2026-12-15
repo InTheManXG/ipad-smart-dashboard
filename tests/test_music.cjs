@@ -32,6 +32,49 @@ assert.equal(nodes.get('music').hidden,true,'关闭音乐时移除独立音乐�
 assert.equal(nodes.get('home').classList['music-hidden'],true);
 const frame = (snapshot, elapsed = 0) => context.lyricFrame(snapshot, elapsed);
 const song = {state:'ready',enabled:true,layout:'full',trackId:'a'.repeat(64),title:'歌',artist:'歌手',source:'网易云音乐',position:0,duration:100,playing:true,lyricsState:'ready',lines:[{time:2,text:'第一句'},{time:5,text:'第二句'},{time:8,text:''},{time:12,text:'第三句'}]};
+// 旧配置仍使用原页面。切换全屏样式时同一播放器和歌词节点必须保留，不需要重新配对。
+{
+  const show = snapshot => {
+    context.sample = snapshot;
+    vm.runInContext('musicSnapshot = sample; renderMusic()',context);
+  };
+  const styled = {...song,appleStyleEnabled:true,position:5,album:'专辑',artwork:'/9j/AA=='};
+  show(song);
+  const active = nodes.get('lyric-track').children[2], panel = nodes.get('music-panel');
+  assert.equal(nodes.get('music').classList['apple-style'],false);
+  show(styled);
+  const cover = nodes.get('music-cover'), backdrop = nodes.get('music-backdrop');
+  for (const image of [cover,backdrop]) image.removeAttribute = function(name){ delete this[name]; };
+  assert.equal(nodes.get('music').classList['apple-style'],true);
+  assert.equal(nodes.get('music-artist').textContent,'歌手 — 专辑');
+  assert.equal(nodes.get('music-duration').textContent,'−1:35');
+  assert.equal(nodes.get('music-duration')['aria-label'],'剩余时间');
+  assert.equal(cover.src,'data:image/jpeg;base64,/9j/AA==');
+  assert.equal(backdrop.src,cover.src);
+  assert.equal(active,nodes.get('lyric-track').children[2]);
+  assert.equal(nodes.get('lyric-track').children[1].dataset.distance,'1');
+  assert.equal(nodes.get('lyric-track').style.transform,'translateY(-16px)','仅原文也按真实行高定位');
+  const writes = cover.attributeWrites;
+  show({...styled,artwork:undefined});
+  assert.equal(cover.attributeWrites,writes,'已缓存封面不随心跳重复设置');
+  show({...styled,trackId:'b'.repeat(64),artwork:'https://untrusted.invalid/img.jpg'});
+  assert.equal(cover.src,'./music-note.svg','切歌和非法地址均不保留旧图');
+  show({...styled,state:'offline'});
+  assert.equal(cover.src,'./app-icon.png');
+  for (const layout of ['full','priority','standard']) {
+    show({...styled,layout,appleStyleEnabled:layout!=='full'});
+    assert.equal(nodes.get('music').classList['apple-style'],false);
+    assert.equal(nodes.get('music-panel'),panel);
+    assert.equal(nodes.get('music-duration').textContent,'1:40');
+    assert.equal(nodes.get('music-artist').textContent,'歌手');
+    assert.equal(cover.hidden,true);
+    assert.equal(backdrop.src,undefined);
+    assert.equal(nodes.get('lyric-track').children[1].dataset.distance,undefined);
+  }
+  show(styled);
+  show(null);
+  assert.equal(cover.src,undefined,'取消配对必须移除图片数据');
+}
 assert.equal(frame(song).current,'前奏');
 assert.equal(frame(song,3).current,'第一句');
 assert.equal(frame(song,5).current,'第二句');

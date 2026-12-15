@@ -480,7 +480,8 @@ import Darwin
                 INSERT INTO cfurl_cache_response VALUES (1, 'https://amp-api.music.apple.com/v1/catalog/cn/songs?include=syllable-lyrics');
                 """)
             let response = try jsonData(["data": [["type": "songs",
-                "attributes": ["name": "示例歌曲", "artistName": "示例歌手", "albumName": "示例专辑", "durationInMillis": 100012],
+                "attributes": ["name": "示例歌曲", "artistName": "示例歌手", "albumName": "示例专辑", "durationInMillis": 100012,
+                               "artwork": ["url": "https://is1-ssl.mzstatic.com/image/thumb/sample/{w}x{h}{c}.{f}"]],
                 "relationships": ["syllable-lyrics": ["data": [["attributes": ["ttmlLocalizations": xml]]]]]]]])
             let name = UUID().uuidString, file = folder.appendingPathComponent(name)
             try sql("INSERT INTO cfurl_cache_receiver_data VALUES (1, 1, '\(name)')")
@@ -508,11 +509,14 @@ import Darwin
             try check(counter.wait(timeout: .now()) == .success, "苹果缓存缺失时复用在线检索")
             try response.write(to: file)
             try waitForLine("First line", started.addingTimeInterval(5))
+            let coverURL = MusicArtwork.appleURL(AppleMusicLyrics.artworkURL(track, directory: directory))
+            try check(coverURL?.absoluteString == "https://is1-ssl.mzstatic.com/image/thumb/sample/640x640bb.jpg", "封面使用已核对曲目的苹果资源")
             try check(counter.wait(timeout: .now()) == .timedOut, "苹果歌词晚到时替换整份时间轴且不重复联网")
             for (field, value) in [("source", "Spotify"), ("title", "示例歌曲 (Live)"), ("artist", "翻唱"),
                                    ("album", "重新录制"), ("duration", 102.0)] as [(String, Any)] {
                 var wrong = track; wrong[field] = value
                 try check(AppleMusicLyrics.lookup(wrong, directory: directory) == nil, "拒绝苹果歌曲信息不一致：" + field)
+                try check(AppleMusicLyrics.artworkURL(wrong, directory: directory) == nil, "封面也拒绝不一致的歌曲：" + field)
             }
             let inline = response.map { String(format: "%02x", $0) }.joined()
             try sql("UPDATE cfurl_cache_receiver_data SET isDataOnFS=0, receiver_data=X'\(inline)'")
@@ -933,6 +937,62 @@ import Darwin
             }
         }
         try check(configuredMusicLayout([:]) == "standard", "旧配置默认使用标准音乐布局")
+        do {
+            var settings: JSONObject = ["musicLayout": "full"]
+            try check(!configuredAppleMusicStyle(settings) && !configuredAppleMusicStyle(["musicAppleStyleEnabled": NSNumber(value: 1)]), "旧配置和异常值均不启用新样式")
+            try updateMusicLayout(&settings, ["layout": "full", "appleStyleEnabled": true])
+            for layout in ["standard", "priority", "full"] {
+                try updateMusicLayout(&settings, ["layout": layout])
+                try check(configuredAppleMusicStyle(try jsonObject(jsonData(settings))), "切换布局和重新读取配置保留偏好")
+            }
+            for invalid in [1, "true", NSNull()] as [Any] {
+                try rejects("样式严格校验布尔值") { try updateMusicLayout(&settings, ["layout": "full", "appleStyleEnabled": invalid]) }
+            }
+            try rejects("其他布局不能写样式") { try updateMusicLayout(&settings, ["layout": "priority", "appleStyleEnabled": false]) }
+            try updateMusicLayout(&settings, ["layout": "full", "appleStyleEnabled": false])
+            try check(!configuredAppleMusicStyle(settings), "全屏样式可以关闭")
+            let url = "https://is1-ssl.mzstatic.com/image/thumb/sample/100x100bb.jpg"
+            let match: JSONObject = ["title":"测试","album":"原专辑","artist":"歌手","duration":100]
+            var row: JSONObject = ["trackName":"測試","collectionName":"原專輯","artistName":"歌手","trackTimeMillis":100240,"artworkUrl100":url]
+            try check(MusicArtwork.matchingCover(match, results:[row]) != nil, "苹果封面检索兼容繁简体")
+            row["collectionName"] = "另一专辑"
+            try check(MusicArtwork.matchingCover(match, results:[row]) == nil, "不能用同名歌曲的其他专辑封面")
+            for raw in ["file:///image/thumb/file", "http://is1.mzstatic.com/image/thumb/a", "https://is1.mzstatic.com.invalid/image/thumb/a", "https://is1.mzstatic.com/not-art/a"] {
+                try check(MusicArtwork.appleURL(raw) == nil, "封面不接受任意 URL")
+            }
+            let png = try Data(contentsOf: URL(fileURLWithPath: "web/apple-music.png"))
+            let jpeg = MusicArtwork.thumbnail(png)
+            try check(jpeg?.hasPrefix("/9j/") == true && jpeg!.count <= 196608 && MusicArtwork.thumbnail(Data("invalid".utf8)) == nil, "实际封面压缩为有界 JPEG，损坏图片不发送")
+            let started = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+            let player = NativeMusic(lookupLyrics: { _ in [] }, lookupArtwork: { track, _ in
+                started.signal()
+                _ = release.wait(timeout: .now() + 2)
+                return track["trackId"] as? String
+            })
+            let a: JSONObject = ["state":"ready", "trackId":"a"], b: JSONObject = ["state":"ready", "trackId":"b"]
+            player.setLayout("full")
+            player.update(a)
+            player.setLayout("priority", appleStyle: true)
+            player.update(a)
+            try check(player.snapshot()["appleStyleEnabled"] as? Bool == false && started.wait(timeout: .now() + 0.02) == .timedOut, "原全屏及非全屏布局不取图")
+            player.setLayout("full", appleStyle: true)
+            player.update(a)
+            try check(started.wait(timeout: .now() + 2) == .success, "仅主动启用后加载封面")
+            player.update(b)
+            release.signal()
+            for _ in 0..<200 {
+                player.update(b)
+                if started.wait(timeout: .now() + 0.005) == .success { break }
+            }
+            try check(player.snapshot()["artwork"] == nil, "旧歌迟到的封面不能显示到新歌")
+            release.signal()
+            for _ in 0..<200 where player.snapshot()["artwork"] == nil { Thread.sleep(forTimeInterval: 0.005) }
+            try check(player.snapshot()["artwork"] as? String == "b" && player.snapshot(knownArtwork:"b")["artwork"] == nil, "同一网页不重复下载封面")
+            try check(player.publication(requestedArtwork:nil)["artwork"] == nil && player.publication(requestedArtwork:"a")["artwork"] == nil &&
+                      player.publication(requestedArtwork:"b")["artwork"] as? String == "b", "中继只可索取当前曲目的封面")
+            player.setLayout("full")
+            try check(player.snapshot()["artwork"] == nil && player.snapshot()["appleStyleEnabled"] as? Bool == false, "关闭样式立即清空图片")
+        }
         try check(configuredMusicLayout(["musicLayout": "future"]) == "standard", "未知配置布局安全回退")
         for invalid in ["unknown", "", 1, true, NSNull()] as [Any] {
             try rejects("音乐布局写入拒绝无效值") { _ = try validatedMusicLayout(invalid) }

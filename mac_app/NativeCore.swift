@@ -145,7 +145,7 @@ func writeJSON(_ value: Any, _ url: URL) throws {
 }
 func configuration() throws -> JSONObject {
     if !FileManager.default.fileExists(atPath: NativePaths.config.path) {
-        return ["publicURL": "", "musicEnabled": false, "musicLayout": "standard", "musicTranslationEnabled": false, "musicPhoneticEnabled": false, "dashboardEnabled": false, "musicLogin": false]
+        return ["publicURL": "", "musicEnabled": false, "musicLayout": "standard", "musicAppleStyleEnabled": false, "musicTranslationEnabled": false, "musicPhoneticEnabled": false, "dashboardEnabled": false, "musicLogin": false]
     }
     return try readJSON(NativePaths.config)
 }
@@ -158,6 +158,21 @@ func validatedMusicLayout(_ value: Any?) throws -> String {
 // 旧配置没有布局字段，损坏或未来版本的值也安全回退到原有标准布局。
 func configuredMusicLayout(_ config: JSONObject) -> String {
     (try? validatedMusicLayout(config["musicLayout"])) ?? "standard"
+}
+func configuredAppleMusicStyle(_ config: JSONObject) -> Bool {
+    guard let flag = config["musicAppleStyleEnabled"] as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else { return false }
+    return flag.boolValue
+}
+func updateMusicLayout(_ config: inout JSONObject, _ value: JSONObject) throws {
+    let layout = try validatedMusicLayout(value["layout"])
+    // 布局切换和旧客户端都不传样式，保留上次的全屏偏好。拒绝把数字 1 当作开启授权。
+    if let flag = value["appleStyleEnabled"] {
+        guard layout == "full", let enabled = flag as? NSNumber, CFGetTypeID(enabled) == CFBooleanGetTypeID() else {
+            throw ControlError("全屏音乐样式设置不正确")
+        }
+        config["musicAppleStyleEnabled"] = enabled.boolValue
+    }
+    config["musicLayout"] = layout
 }
 func validatedLyricOptions(_ value: JSONObject) throws -> (translation: Bool, phonetic: Bool) {
     guard let translation = value["translationEnabled"] as? NSNumber, CFGetTypeID(translation) == CFBooleanGetTypeID(),
@@ -302,6 +317,11 @@ final class HTTPFetch: @unchecked Sendable {
     let finished = DispatchSemaphore(value: 0); let limit: Int
     init(limit: Int) { self.limit = limit }
     static func request(_ url: URL, token: String? = nil, body: Any? = nil, timeout: Double = 15, limit: Int = 2_000_000, header: String = "X-Display-Token") throws -> Any {
+        let bytes = try requestData(url, token: token, body: body, timeout: timeout, limit: limit, header: header)
+        return try JSONSerialization.jsonObject(with: bytes, options: .fragmentsAllowed)
+    }
+    // 封面同样受传输超时和累计字节上限约束，不能先下载整张原图再检查大小。
+    static func requestData(_ url: URL, token: String? = nil, body: Any? = nil, timeout: Double, limit: Int, header: String = "X-Display-Token") throws -> Data {
         var request = URLRequest(url: url); request.timeoutInterval = timeout
         if let token { request.setValue(token, forHTTPHeaderField: header) }
         if let body { request.httpMethod = "POST"; request.httpBody = try jsonData(body); request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
@@ -314,7 +334,7 @@ final class HTTPFetch: @unchecked Sendable {
         defer { timer.cancel() }
         guard delegate.failure == nil, let response = delegate.response else { throw ControlError("连接失败或超时") }
         guard response.statusCode == 200 else { throw ControlError(response.statusCode == 401 ? "访问口令无效" : "服务拒绝操作（\(response.statusCode)）") }
-        return try JSONSerialization.jsonObject(with: delegate.bytes, options: .fragmentsAllowed)
+        return delegate.bytes
     }
 }
 

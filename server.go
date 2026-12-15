@@ -259,6 +259,10 @@ func (s *server) pairingAPI(w http.ResponseWriter, r *http.Request) (any, error)
 			permission, err = s.store.Permissions(id, token)
 			if err == nil {
 				copy := clone(result.(Object))
+				// 网页只在内存中保留当前歌曲的图，不经 URL 或持久缓存传递配对信息。
+				if path == "/api/music" && r.Header.Get("X-Music-Artwork") == copy["trackId"] {
+					delete(copy, "artwork")
+				}
 				for key, value := range permission {
 					copy[key] = value
 				}
@@ -350,6 +354,9 @@ func (s *server) legacyAPI(w http.ResponseWriter, r *http.Request) (any, error) 
 	case "/api/music":
 		if method == "GET" {
 			result := s.music.Get()
+			if r.Header.Get("X-Music-Artwork") == result["trackId"] {
+				delete(result, "artwork")
+			}
 			result["controlAllowed"] = true
 			return result, nil
 		}

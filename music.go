@@ -1,6 +1,9 @@
 package main
 
 import (
+	"bytes"
+	"encoding/base64"
+	"image/jpeg"
 	"math"
 	"regexp"
 	"sync"
@@ -30,6 +33,13 @@ func validateMusic(value any) (Object, error) {
 		return nil, fail(400, "invalid_request")
 	}
 	result := Object{"state": state, "layout": layout, "translationEnabled": false, "phoneticEnabled": false}
+	if raw, exists := input["appleStyleEnabled"]; exists {
+		flag, ok := raw.(bool)
+		if !ok {
+			return nil, fail(400, "invalid_request")
+		}
+		result["appleStyleEnabled"] = layout == "full" && flag
+	}
 	for _, key := range []string{"enabled", "translationEnabled", "phoneticEnabled"} {
 		if raw, exists := input[key]; exists {
 			if _, ok := raw.(bool); !ok {
@@ -68,6 +78,31 @@ func validateMusic(value any) (Object, error) {
 		return nil, fail(400, "invalid_request")
 	}
 	result["trackId"] = trackID
+	// 只有启用新样式的全屏快照可以带封面，拒绝远程链接和超过原生缩略图上限的内容。
+	if result["appleStyleEnabled"] == true && result["enabled"] != false {
+		if raw, exists := input["album"]; exists {
+			album, ok := raw.(string)
+			if !ok || utf8.RuneCountInString(album) > 300 {
+				return nil, fail(400, "invalid_request")
+			}
+			result["album"] = album
+		}
+		if raw, exists := input["artwork"]; exists {
+			encoded, ok := raw.(string)
+			if !ok || len(encoded) > 196608 || trackID == "" {
+				return nil, fail(400, "invalid_request")
+			}
+			data, err := base64.StdEncoding.Strict().DecodeString(encoded)
+			if err != nil {
+				return nil, fail(400, "invalid_request")
+			}
+			info, err := jpeg.DecodeConfig(bytes.NewReader(data))
+			if err != nil || info.Width > 640 || info.Height > 640 || info.Width < 1 || info.Height < 1 {
+				return nil, fail(400, "invalid_request")
+			}
+			result["artwork"] = encoded
+		}
+	}
 	for _, key := range []string{"position", "duration"} {
 		n, ok := number(input[key])
 		if !ok || math.IsNaN(n) || math.IsInf(n, 0) || n < 0 || n > 86400 {
@@ -151,7 +186,7 @@ func (m *Music) Get() Object {
 		// 断线只保留布局和开关，不继续展示或推演旧歌曲。
 		if m.snapshot != nil {
 			result["layout"] = m.snapshot["layout"]
-			for _, key := range []string{"enabled", "translationEnabled", "phoneticEnabled"} {
+			for _, key := range []string{"enabled", "translationEnabled", "phoneticEnabled", "appleStyleEnabled"} {
 				if value, exists := m.snapshot[key]; exists {
 					result[key] = value
 				}

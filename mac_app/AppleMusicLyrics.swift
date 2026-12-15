@@ -9,6 +9,30 @@ enum AppleMusicLyrics {
     // 同一首歌的系统播放标识可能是 Apple 曲库 ID，也可能是本地资料库的编号。
     // 只读最近的歌词响应，以当前曲目的完整版本和时长核对，不能直接采用最新一份缓存。
     static func lookup(_ track: JSONObject, directory: URL = cacheDirectory) -> [JSONObject]? {
+        matchingSong(track, directory: directory) { song in
+            guard let relationships = song["relationships"] as? JSONObject else { return nil }
+            for kind in ["syllable-lyrics", "lyrics"] {
+                guard let entries = (relationships[kind] as? JSONObject)?["data"] as? [JSONObject] else { continue }
+                for entry in entries {
+                    guard let fields = entry["attributes"] as? JSONObject,
+                          let xml = fields["ttmlLocalizations"] as? String ?? fields["ttml"] as? String else { continue }
+                    let lines = parse(xml)
+                    if !lines.isEmpty { return lines }
+                }
+            }
+            return nil
+        }
+    }
+
+    // 封面与歌词共用曲目核验。部分曲目没有时间轴，但同一响应仍包含官方封面地址。
+    static func artworkURL(_ track: JSONObject, directory: URL) -> String? {
+        matchingSong(track, directory: directory) { song in
+            let attributes = song["attributes"] as? JSONObject
+            return (attributes?["artwork"] as? JSONObject)?["url"] as? String
+        }
+    }
+
+    private static func matchingSong<T>(_ track: JSONObject, directory: URL, extract: (JSONObject) -> T?) -> T? {
         guard track["source"] as? String == "Apple Music",
               let seconds = number(track["duration"]), seconds > 0 else { return nil }
         let title = normalizeSong(track["title"] as? String ?? "")
@@ -46,17 +70,8 @@ enum AppleMusicLyrics {
                       let ms = number(attributes["durationInMillis"]), abs(ms / 1000 - seconds) <= 1,
                       normalizeSong(attributes["name"] as? String ?? "") == title,
                       normalizeSong(attributes["artistName"] as? String ?? "") == artist,
-                      normalizeSong(attributes["albumName"] as? String ?? "") == album,
-                      let relationships = song["relationships"] as? JSONObject else { continue }
-                for kind in ["syllable-lyrics", "lyrics"] {
-                    guard let entries = (relationships[kind] as? JSONObject)?["data"] as? [JSONObject] else { continue }
-                    for entry in entries {
-                        guard let fields = entry["attributes"] as? JSONObject,
-                              let xml = fields["ttmlLocalizations"] as? String ?? fields["ttml"] as? String else { continue }
-                        let lines = parse(xml)
-                        if !lines.isEmpty { return lines }
-                    }
-                }
+                      normalizeSong(attributes["albumName"] as? String ?? "") == album else { continue }
+                if let result = extract(song) { return result }
             }
         }
         return nil

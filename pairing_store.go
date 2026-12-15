@@ -781,7 +781,7 @@ func (s *Store) Exchange(id string, value Object) (Object, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	previous := s.snapshots[id]
-	status, song := Object{"schema": 1, "conversations": []any{}}, Object{"state": "offline"}
+	status, song := Object{"schema": 1, "conversations": []any{}}, Object{"state": "offline", "layout": "standard", "translationEnabled": false, "phoneticEnabled": false}
 	keys, console := []any{}, []any{}
 	consoleAt := time.Time{}
 	if previous != nil {
@@ -795,12 +795,16 @@ func (s *Store) Exchange(id string, value Object) (Object, error) {
 		}
 	}
 	if raw, exists := value["music"]; exists {
-		song, err = validateMusic(raw)
-	} else {
-		song, err = validateMusic(song)
-	}
-	if err != nil {
-		return nil, err
+		next, err := validateMusic(raw)
+		if err != nil {
+			return nil, err
+		}
+		// 封面仅随首次请求上传。只复用本设备同一首歌，停用、切歌和断线均丢弃。
+		if next["appleStyleEnabled"] == true && next["enabled"] != false && next["artwork"] == nil &&
+			song["artwork"] != nil && next["trackId"] == song["trackId"] {
+			next["artwork"] = song["artwork"]
+		}
+		song = next
 	}
 	if raw, exists := value["keys"]; exists {
 		keys, err = cleanKeys(raw)
@@ -888,6 +892,11 @@ func (s *Store) Exchange(id string, value Object) (Object, error) {
 		return nil, err
 	}
 	state["commands"] = commands
+	if _, hasMusic := value["music"]; hasMusic && song["appleStyleEnabled"] == true && song["enabled"] != false && song["artwork"] == nil {
+		if id, _ := song["trackId"].(string); id != "" {
+			state["requestArtwork"] = id
+		}
+	}
 	return state, nil
 }
 
@@ -905,7 +914,7 @@ func (s *Store) readLocked(id, kind, key string) (any, error) {
 				if value, exists := item.music["layout"]; exists {
 					layout = value
 				}
-				for _, key := range []string{"translationEnabled", "phoneticEnabled"} {
+				for _, key := range []string{"translationEnabled", "phoneticEnabled", "appleStyleEnabled"} {
 					if value, exists := item.music[key]; exists {
 						result[key] = value
 					}

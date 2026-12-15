@@ -284,7 +284,10 @@ final class NativeBackend {
                 case "/api/status": var data = status(); data["controlAllowed"] = canControl; return readReply(data)
                 case "/api/permissions": return readReply(["controlAllowed": canControl])
                 case "/api/console": return readReply(try console.snapshot())
-                case "/api/music": var data = music.snapshot(); data["controlAllowed"] = canControl; return readReply(data)
+                case "/api/music":
+                    var data = music.snapshot(knownArtwork: request.headers["x-music-artwork"])
+                    data["controlAllowed"] = canControl
+                    return readReply(data)
                 case "/api/relay/keys": return readReply(try keys.list())
                 case "/api/relay/usage":
                     let id = parts?.queryItems?.first { $0.name == "id" }?.value ?? ""
@@ -318,7 +321,7 @@ final class NativeBackend {
     func run() throws {
         let initialConfig = try configuration()
         music.setEnabled(initialConfig["musicEnabled"] as? Bool ?? true)
-        music.setLayout(configuredMusicLayout(initialConfig))
+        music.setLayout(configuredMusicLayout(initialConfig), appleStyle: configuredAppleMusicStyle(initialConfig))
         music.setLyricOptions(translation: initialConfig["musicTranslationEnabled"] as? Bool ?? false, phonetic: initialConfig["musicPhoneticEnabled"] as? Bool ?? false)
         var listenerError = ""
         // 公网不可用不能阻塞本地监听、采集和 App 状态刷新。
@@ -410,7 +413,7 @@ final class NativeBackend {
             try autoreleasepool {
                 let config = try configuration()
                 music.setEnabled(config["musicEnabled"] as? Bool ?? true)
-                music.setLayout(configuredMusicLayout(config))
+                music.setLayout(configuredMusicLayout(config), appleStyle: configuredAppleMusicStyle(config))
                 music.setLyricOptions(translation: config["musicTranslationEnabled"] as? Bool ?? false, phonetic: config["musicPhoneticEnabled"] as? Bool ?? false)
                 if server?.failed == true { listenerError = server?.errorDescription ?? ""; server?.stop(); server = nil }
                 if config["dashboardEnabled"] as? Bool != false && server == nil {

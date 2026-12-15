@@ -1,6 +1,7 @@
 import Foundation
 import CryptoKit
 import SQLite3
+import ImageIO
 
 func matches(_ pattern: String, _ value: String) -> [[String]] {
     guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return [] }
@@ -243,11 +244,11 @@ func findLyrics(_ track: JSONObject) throws -> [JSONObject] {
     return try findNeteaseLyrics(track)
 }
 
-func media(_ arguments: [String]) throws -> Data {
+func media(_ arguments: [String], limit: Int = 2_000_000) throws -> Data {
     let base = NativePaths.resources.appendingPathComponent("MediaAdapter")
     let result = try execute("/usr/bin/perl", [base.appendingPathComponent("mediaremote-adapter.pl").path,
         base.appendingPathComponent("MediaRemoteAdapter.framework").path,
-        base.appendingPathComponent("MediaRemoteAdapterTestClient").path] + arguments, timeout: 4)
+        base.appendingPathComponent("MediaRemoteAdapterTestClient").path] + arguments, timeout: 4, limit: limit)
     guard result.0 == 0 else { throw ControlError("系统媒体接口不可用") }
     return result.1
 }
@@ -270,12 +271,88 @@ func playerSnapshot(_ data: Data) throws -> JSONObject {
             "position": max(0, min(position, duration)), "lyricsState": "loading", "lines": [JSONObject]()]
 }
 
+enum MusicArtwork {
+    // 系统原图可能有几 MB。只传重新编码的小图，移除原图元数据，也限制解码尺寸。
+    static func thumbnail(_ data: Data) -> String? {
+        guard data.count <= 6_000_000,
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = props[kCGImagePropertyPixelWidth] as? Int, (1...8192).contains(width),
+              let height = props[kCGImagePropertyPixelHeight] as? Int, (1...8192).contains(height) else { return nil }
+        for size in [640, 384] {
+            let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: size]
+            let bytes = NSMutableData()
+            guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
+                  let output = CGImageDestinationCreateWithData(bytes, "public.jpeg" as CFString, 1, nil) else { return nil }
+            CGImageDestinationAddImage(output, image, [kCGImageDestinationLossyCompressionQuality: 0.81] as CFDictionary)
+            if CGImageDestinationFinalize(output), bytes.length <= 147_456 { return bytes.base64EncodedString() }
+        }
+        return nil
+    }
+
+    static func appleURL(_ raw: String?) -> URL? {
+        // 只访问苹果的 HTTPS 封面路径，不把本机缓存中的任意地址交给网页或下载器。
+        guard let raw, raw.utf8.count <= 1024, let slash = raw.lastIndex(of: "/"),
+              let url = URL(string: String(raw[...slash]) + "640x640bb.jpg"),
+              url.scheme == "https", url.user == nil, url.password == nil, url.port == nil,
+              url.query == nil, url.fragment == nil, url.path.hasPrefix("/image/thumb/"),
+              let host = url.host, host.range(of: #"^is[0-9]+(-ssl)?\.mzstatic\.com$"#, options: .regularExpression) != nil else { return nil }
+        return url
+    }
+
+    static func matchingCover(_ track: JSONObject, results: [JSONObject]) -> URL? {
+        // 苹果不同地区的曲库可能使用不同字形；同名曲、翻唱及不同专辑不能互借封面。
+        func key(_ raw: Any?) -> String {
+            let text = raw as? String ?? ""
+            return normalizeSong((text.applyingTransform(StringTransform("Traditional-Simplified"), reverse: false) ?? text)
+                .replacingOccurrences(of: "祇", with: "只"))
+        }
+        let title = key(track["title"]), album = key(track["album"]), artist = key(track["artist"])
+        guard !title.isEmpty, !album.isEmpty, !artist.isEmpty, let duration = number(track["duration"]), duration > 0 else { return nil }
+        for result in results.prefix(25) {
+            guard let ms = number(result["trackTimeMillis"]), abs(ms / 1000 - duration) <= 2,
+                  key(result["trackName"]) == title, key(result["artistName"]) == artist,
+                  key(result["collectionName"]) == album,
+                  let url = appleURL(result["artworkUrl100"] as? String) else { continue }
+            return url
+        }
+        return nil
+    }
+
+    static func lookup(_ track: JSONObject, directory: URL) -> String? {
+        // 额外取图时可能已经切歌，先用同一份播放信息重新计算标识。
+        if let data = try? media(["get", "--now"], limit: 8_000_000),
+           let current = try? playerSnapshot(data), current["trackId"] as? String == track["trackId"] as? String,
+           let encoded = (try? jsonObject(data))?["artworkData"] as? String,
+           let bytes = Data(base64Encoded: encoded), let result = thumbnail(bytes) { return result }
+        guard track["source"] as? String == "Apple Music" else { return nil }
+        var url = appleURL(AppleMusicLyrics.artworkURL(track, directory: directory))
+        if url == nil, let title = track["title"] as? String, !title.isEmpty,
+           let album = track["album"] as? String, !album.isEmpty, let artist = track["artist"] as? String, !artist.isEmpty {
+            // 部分地区商店不提供歌曲搜索。仅在苹果未提供封面时用歌名检索公开音乐目录。
+            var query = URLComponents(string: "https://itunes.apple.com/search")!
+            let region = Locale.current.region?.identifier ?? "US"
+            query.queryItems = [URLQueryItem(name: "term", value: title), URLQueryItem(name: "country", value: region == "CN" ? "hk" : region.lowercased()),
+                                URLQueryItem(name: "entity", value: "song"), URLQueryItem(name: "limit", value: "25")]
+            if let search = query.url, let response = try? HTTPFetch.request(search, timeout: 8, limit: 512_000) as? JSONObject,
+               let results = response["results"] as? [JSONObject] { url = matchingCover(track, results: results) }
+        }
+        guard let url, let image = try? HTTPFetch.requestData(url, timeout: 6, limit: 2_000_000) else { return nil }
+        return thumbnail(image)
+    }
+}
+
 final class NativeMusic {
     private let lock = NSLock(), commandLock = NSLock()
     private let lookupLyrics: (JSONObject) throws -> [JSONObject]
     private let appleCache: URL
     private var value: JSONObject = ["state": "offline"], received = 0.0, enabled = true
     private var layout = "standard"
+    private var appleStyle = false
+    private let lookupArtwork: (JSONObject, URL) -> String?
+    private var artworkID: String?, artwork: String?, artworkLoading = false
+    private var retryArtworkAt = Date.distantPast
     private var translationEnabled = false, phoneticEnabled = false
     private struct CachedLyrics {
         let fetched: Date
@@ -285,18 +362,32 @@ final class NativeMusic {
     }
     private var cache: [String: CachedLyrics] = [:], loading = Set<String>()
     private var completed = [String: Bool](), order = [String]()
-    init(appleCache: URL = AppleMusicLyrics.cacheDirectory, lookupLyrics: @escaping (JSONObject) throws -> [JSONObject] = findLyrics) {
-        self.appleCache = appleCache; self.lookupLyrics = lookupLyrics
+    init(appleCache: URL = AppleMusicLyrics.cacheDirectory, lookupLyrics: @escaping (JSONObject) throws -> [JSONObject] = findLyrics,
+         lookupArtwork: @escaping (JSONObject, URL) -> String? = MusicArtwork.lookup) {
+        self.appleCache = appleCache; self.lookupArtwork = lookupArtwork; self.lookupLyrics = lookupLyrics
     }
-    func setEnabled(_ next: Bool) { lock.lock(); enabled = next; if !next { value = ["state": "offline"] }; lock.unlock() }
-    func setLayout(_ next: String) { lock.lock(); layout = (try? validatedMusicLayout(next)) ?? "standard"; lock.unlock() }
+    func setEnabled(_ next: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        enabled = next
+        if !next { value = ["state": "offline"]; artworkID = nil; artwork = nil }
+    }
+    func setLayout(_ next: String, appleStyle: Bool = false) {
+        lock.lock(); defer { lock.unlock() }
+        layout = (try? validatedMusicLayout(next)) ?? "standard"
+        self.appleStyle = layout == "full" && appleStyle
+        if !self.appleStyle { artworkID = nil; artwork = nil }
+    }
     func setLyricOptions(translation: Bool, phonetic: Bool) { lock.lock(); translationEnabled = translation; phoneticEnabled = phonetic; lock.unlock() }
     func isEnabled() -> Bool { lock.lock(); defer { lock.unlock() }; return enabled }
-    func snapshot() -> JSONObject {
+    func snapshot(knownArtwork: String? = nil) -> JSONObject {
         lock.lock(); defer { lock.unlock() }
         // 停用与采集离线必须区分，网页用此开关决定是否为歌词保留布局空间。
         var result: JSONObject = enabled && ProcessInfo.processInfo.systemUptime - received <= 8 ? value : ["state": "offline"]
         result["enabled"] = enabled; result["layout"] = layout
+        result["appleStyleEnabled"] = appleStyle
+        if appleStyle, let id = result["trackId"] as? String, id == artworkID, id != knownArtwork {
+            result["artwork"] = artwork
+        }
         result["translationEnabled"] = translationEnabled; result["phoneticEnabled"] = phoneticEnabled
         if result["state"] as? String == "ready", result["playing"] as? Bool == true {
             result["position"] = min(number(result["duration"]) ?? 0, (number(result["position"]) ?? 0) + ProcessInfo.processInfo.systemUptime - received)
@@ -322,9 +413,24 @@ final class NativeMusic {
             return CachedLyrics(fetched: now, state: "error", lines: [], retryAppleAt: retry)
         }
     }
+    // 持锁调度，取图在锁外执行。只保留当前歌曲一张封面，慢请求不能阻塞播放进度或覆盖新歌。
+    private func updateArtwork(_ track: JSONObject, now: Date) {
+        let id = appleStyle ? track["trackId"] as? String : nil
+        if id != artworkID { artworkID = id; artwork = nil; retryArtworkAt = .distantPast }
+        guard let id, artwork == nil, !artworkLoading, now >= retryArtworkAt else { return }
+        artworkLoading = true
+        retryArtworkAt = now.addingTimeInterval(60)
+        DispatchQueue.global(qos: .utility).async {
+            let image = self.lookupArtwork(track, self.appleCache)
+            self.lock.lock(); defer { self.lock.unlock() }
+            self.artworkLoading = false
+            if self.artworkID == id { self.artwork = image }
+        }
+    }
     func update(_ track: JSONObject, now: Date = Date()) {
         lock.lock(); defer { lock.unlock() }
         guard enabled else { return }
+        updateArtwork(track, now: now)
         var next = track
         if let id = track["trackId"] as? String {
             let cached = cache[id]
@@ -388,15 +494,23 @@ final class NativeMusic {
             Thread.sleep(forTimeInterval: max(0, 0.25 - (ProcessInfo.processInfo.systemUptime - start)))
         }
     }
+    func publication(requestedArtwork: String?) -> JSONObject {
+        // 中继按歌曲标识索取一次封面。正常心跳及不支持新样式的旧中继都不重复上传图片。
+        var song = snapshot()
+        if requestedArtwork == nil || song["trackId"] as? String != requestedArtwork { song.removeValue(forKey: "artwork") }
+        return song
+    }
     func publish() {
+        var requestedArtwork: String?
         while true {
             let started = ProcessInfo.processInfo.systemUptime
             autoreleasepool {
                 do {
-                    let response = try publishDevice("api/device/exchange", ["music": snapshot()])
+                    let response = try publishDevice("api/device/exchange", ["music": publication(requestedArtwork: requestedArtwork)])
+                    requestedArtwork = response["requestArtwork"] as? String
                     if let command = (response["commands"] as? [JSONObject])?.first, let id = command["requestId"] as? String {
                         let result = cloudCommandAllowed(command) ? control(command, started: started) : ["ok": false, "error": "read_only"]
-                        let next = snapshot()
+                        let next = publication(requestedArtwork: requestedArtwork)
                         _ = try publishDevice("api/device/exchange", ["music": next, "acks": [["requestId": id, "ok": result["ok"] as? Bool == true]]])
                     }
                 } catch { }

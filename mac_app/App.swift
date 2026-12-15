@@ -28,6 +28,7 @@ struct PairedScreen: Identifiable {
     @Published var dashboard = "正在检查…"
     @Published var musicEnabled = false
     @Published var musicLayout = "standard"
+    @Published var musicAppleStyleEnabled = false
     @Published var musicTranslationEnabled = false
     @Published var musicPhoneticEnabled = false
     @Published var musicLogin = false
@@ -92,6 +93,7 @@ struct PairedScreen: Identifiable {
             self.dashboard = result["dashboard"] as? String ?? "未知"
             self.musicEnabled = result["musicEnabled"] as? Bool ?? false
             self.musicLayout = result["musicLayout"] as? String ?? "standard"
+            self.musicAppleStyleEnabled = result["musicAppleStyleEnabled"] as? Bool ?? false
             self.musicTranslationEnabled = result["musicTranslationEnabled"] as? Bool ?? false
             self.musicPhoneticEnabled = result["musicPhoneticEnabled"] as? Bool ?? false
             self.musicLogin = result["musicLogin"] as? Bool ?? false
@@ -120,6 +122,12 @@ struct PairedScreen: Identifiable {
     func setMusicLayout(_ layout: String) async {
         await perform(["action": "music-layout", "layout": layout], success: "音乐布局已更新") { _ in
             self.musicLayout = layout
+        }
+    }
+
+    func setAppleMusicStyle(_ enabled: Bool) async {
+        await perform(["action": "music-layout", "layout": "full", "appleStyleEnabled": enabled], success: "全屏音乐样式已更新") { _ in
+            self.musicAppleStyleEnabled = enabled
         }
     }
 
@@ -313,6 +321,13 @@ struct ControlView: View {
                         .font(.callout).foregroundStyle(.secondary)
                     Text("布局统一应用到所有已配对网页；关闭音乐同步时仅显示任务，保留所选布局。")
                         .font(.caption).foregroundStyle(.secondary)
+                    if model.musicLayout == "full" {
+                        Toggle("Apple Music 样式", isOn: Binding(get: { model.musicAppleStyleEnabled }, set: { enabled in
+                            Task { await model.setAppleMusicStyle(enabled) }
+                        })).toggleStyle(.switch)
+                        Text("所有播放器都可使用。背景随专辑封面变色，找不到封面时显示播放器图标。")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
                     Divider()
                     Toggle("显示翻译", isOn: Binding(get: { model.musicTranslationEnabled }, set: { enabled in
                         Task { await model.setMusicLyrics(translation: enabled, phonetic: model.musicPhoneticEnabled) }
@@ -321,7 +336,7 @@ struct ControlView: View {
                         Task { await model.setMusicLyrics(translation: model.musicTranslationEnabled, phonetic: enabled) }
                     }))
                     Text("翻译和发音可同时显示。使用 Apple Music 时，在“音乐”中打开歌词可加载苹果提供的译文和发音。两个开关只控制看板。")
-                        .font(.callout).foregroundStyle(.secondary)
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
             }
             Button("刷新同步状态") { Task { await model.refresh() } }

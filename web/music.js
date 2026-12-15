@@ -5,6 +5,7 @@ let musicControlBusy = false, musicRevision = 0;
 let musicControlAllowed = false;
 let musicInvalidated = false;
 let musicLayoutKey = '';
+let appleStyle = false, artworkTrack = '', artworkSource = '';
 const musicControlMessage = globalThis.controlRequiredMessage;
 // 来源由 Mac 上报，只能映射到看板自己的静态资源。
 const musicSourceIcons = new Map([
@@ -13,23 +14,55 @@ const musicSourceIcons = new Map([
   ['网易云音乐', './music-note.svg']
 ]);
 
-function applyMusicLayout(visible, layout) {
+function applyMusicLayout(visible, layout, enabled) {
   const mode = ['priority', 'full'].includes(layout) ? layout : 'standard';
-  const key = `${visible}:${mode}`;
+  const full = visible && mode === 'full';
+  appleStyle = full && enabled === true;
+  const key = `${visible}:${mode}:${appleStyle}`;
   if (key === musicLayoutKey) return;
   musicLayoutKey = key;
   lastLyricFrame = null;
   const home = musicNode('home'), page = musicNode('music'), panel = musicNode('music-panel');
-  const full = visible && mode === 'full';
+  page.classList.toggle('apple-style', appleStyle);
   home.classList.toggle('music-hidden', !visible || full);
   home.classList.toggle('music-priority', visible && mode === 'priority');
   home.classList.toggle('music-full', full);
   panel.hidden = !visible;
   page.hidden = !full;
+  musicNode('music-duration').setAttribute('aria-label', appleStyle ? '剩余时间' : '总时长');
   // 只搬动同一个播放器；每帧歌词更新不能重建控件或重新排列页面。
   const parent = full ? page : home;
   if (panel.parentElement !== parent) parent.append(panel);
   window.dispatchEvent(new Event('page-layout-change'));
+}
+
+function renderArtwork(snapshot, frame) {
+  const ready = appleStyle && Number.isFinite(frame.position);
+  const id = ready && /^[a-f0-9]{64}$/.test(snapshot.trackId) ? snapshot.trackId : '';
+  const fallback = appleStyle ? musicSourceIcons.get(frame.source) || './app-icon.png' : '';
+  if (artworkTrack && id === artworkTrack) return;
+  // 快照不提供任意图片地址。只接受原生端生成的有界 JPEG，切歌和退出样式都立即清除旧图。
+  const data = id && snapshot.artwork;
+  const valid = typeof data === 'string' && data.length <= 196608 && /^\/9j\/[A-Za-z0-9+/]+={0,2}$/.test(data);
+  const src = valid ? 'data:image/jpeg;base64,' + data : fallback;
+  if (src === artworkSource) {
+    // 同一张专辑切歌时图片可以相同，已缓存的曲目标识仍需前进。
+    if (valid) artworkTrack = id;
+    return;
+  }
+  const cover = musicNode('music-cover'), background = musicNode('music-backdrop');
+  function show(source, isCover) {
+    artworkTrack = isCover ? id : '';
+    artworkSource = source;
+    background.dataset.fallback = cover.dataset.fallback = String(!isCover);
+    cover.onerror = isCover ? () => show(fallback, false) : null;
+    for (const image of [cover, background]) {
+      image.hidden = !source;
+      if (source) image.setAttribute('src', source);
+      else image.removeAttribute('src');
+    }
+  }
+  show(src, valid);
 }
 
 function lyricFrame(snapshot, elapsed) {
@@ -93,10 +126,16 @@ function renderLyrics(snapshot, frame) {
     Math.abs(frame.position - lastLyricFrame.position) <= 2.5;
   track.className = smooth ? 'smooth' : '';
   const activeChanged = active !== (Number.isInteger(lastLyricFrame?.index) ? lastLyricFrame.index + 1 : 0);
-  if (changed || activeChanged) {
-    for (let i = 0; i < track.children.length; i++) track.children[i].className = i === active ? 'lyric-line active' : 'lyric-line';
+  if (changed || activeChanged || !lastLyricFrame) {
+    for (let i = 0; i < track.children.length; i++) {
+      const line = track.children[i], distance = Math.abs(i - active);
+      line.className = i === active ? 'lyric-line active' : 'lyric-line';
+      // 老款 iPad 仅对当前句附近几行做模糊，避免整首歌词都创建滤镜层。
+      if (appleStyle && distance > 0 && distance <= 3) line.dataset.distance = String(distance);
+      else delete line.dataset.distance;
+    }
   }
-  if (track.dataset.details === 'true') {
+  if (appleStyle || track.dataset.details === 'true') {
     // 附加语言行高度各不相同，按真实位置居中，不能继续按固定行距滚动。
     if (changed || activeChanged || !lastLyricFrame) {
       const current = track.children[active];
@@ -109,15 +148,19 @@ function renderLyrics(snapshot, frame) {
 function renderMusic() {
   // 未配置或已停用时不占位；启用但暂时未播放仍保留音乐区域。
   const visible = !!musicSnapshot && (musicSnapshot.enabled === true || (musicSnapshot.enabled !== false && musicSnapshot.state !== 'offline'));
-  applyMusicLayout(visible, musicSnapshot?.layout);
+  applyMusicLayout(visible, musicSnapshot?.layout, musicSnapshot?.appleStyleEnabled);
   const frame = lyricFrame(musicSnapshot, (performance.now() - musicReceived) / 1000);
+  if (musicSnapshot !== renderedSnapshot || !lastLyricFrame || frame.state !== lastLyricFrame.state) renderArtwork(musicSnapshot, frame);
   // 仅按已知来源选本地图标，切换播放器和断线时不残留上一来源的标识。
   const sourceLogo = musicNode('music-source-logo');
   const iconPath = musicSourceIcons.get(frame.source);
   if (iconPath && sourceLogo.getAttribute('src') !== iconPath) sourceLogo.setAttribute('src', iconPath);
   sourceLogo.hidden = !iconPath;
-  const values = {'music-title':frame.title, 'music-artist':frame.artist, 'music-source':frame.source || '音乐播放器',
-    'music-elapsed':musicTime(frame.position), 'music-duration':musicTime(frame.duration)};
+  const album = appleStyle && frame.source ? musicSnapshot.album : '';
+  const artist = album ? [frame.artist, album].filter(Boolean).join(' — ') : frame.artist;
+  const duration = appleStyle && Number.isFinite(frame.duration) ? '−' + musicTime(Math.ceil(frame.duration - frame.position)) : musicTime(frame.duration);
+  const values = {'music-title':frame.title, 'music-artist':artist, 'music-source':frame.source || '音乐播放器',
+    'music-elapsed':musicTime(frame.position), 'music-duration':duration};
   for (const [id, value] of Object.entries(values)) {
     const node = musicNode(id);
     // 歌词来自外部服务，只写文本；不重复改写同一句，减少屏幕闪动。
@@ -187,7 +230,9 @@ async function refreshMusic() {
   const started = performance.now(), revision = musicRevision;
   const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 5000);
   try {
-    const response = await fetch('./api/music', {headers:{'X-Pairing-Token':token}, cache:'no-store', signal:controller.signal});
+    const headers = {'X-Pairing-Token':token};
+    if (artworkTrack) headers['X-Music-Artwork'] = artworkTrack;
+    const response = await fetch('./api/music', {headers, cache:'no-store', signal:controller.signal});
     if (response.status === 401) { globalThis.invalidatePairing?.(); return; }
     if (!response.ok) throw new Error('music unavailable');
     const snapshot = await response.json();
@@ -199,7 +244,7 @@ async function refreshMusic() {
     musicReceived = musicSnapshot.state === 'ready' && musicSnapshot.playing ? (started + received) / 2 : received;
   } catch {
     // 断线只清除歌曲信息，保留已同步的布局与开关，避免整页突然消失。
-    if (revision === musicRevision) musicSnapshot = musicSnapshot ? {state:'offline', enabled:musicSnapshot.enabled, layout:musicSnapshot.layout} : null;
+    if (revision === musicRevision) musicSnapshot = musicSnapshot ? {state:'offline', enabled:musicSnapshot.enabled, layout:musicSnapshot.layout, appleStyleEnabled:musicSnapshot.appleStyleEnabled} : null;
   } finally { clearTimeout(timer); musicBusy = false; renderMusic(); }
 }
 
