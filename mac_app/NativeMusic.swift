@@ -117,7 +117,7 @@ private struct LyricCredits {
         }
         var name = simplifiedMusicText(title), singers = artists.map(simplifiedMusicText)
         let originalTitle = name
-        // Apple 常把客席歌手放在歌名里，网易云则列在歌手栏。只移动明确的署名，保留 Live、Remix 等版本。
+        // Apple 常把客席歌手放在歌名里，歌词源则列在歌手栏。只移动明确的署名，保留 Live、Remix 等版本。
         for credit in matches(#"[\[(（]\s*(?:feat(?:uring)?|ft)\.?\s+([^\])）]+)[\])）]"#, name) {
             let guest = trimmed(credit[1])
             let guestKey = normalizeSong(guest)
@@ -207,16 +207,20 @@ func parseQQLyricResponse(_ response: JSONObject) throws -> [JSONObject] {
 }
 
 func findQQLyrics(_ track: JSONObject, fetch: (URL) throws -> JSONObject = qqMusicFetch) throws -> [JSONObject] {
+    let appleMusic = track["source"] as? String == "Apple Music"
     let rawTitle = trimmed(track["title"] as? String ?? ""), rawArtist = trimmed(track["artist"] as? String ?? "")
-    let title = normalizeSong(rawTitle), artist = normalizeSong(rawArtist), album = normalizeSong(track["album"] as? String ?? "")
-    guard !title.isEmpty, !artist.isEmpty, let duration = number(track["duration"]), duration > 0 else { return [] }
+    let credits = LyricCredits(title: rawTitle, artists: [rawArtist], album: track["album"] as? String ?? "", appleMusic: appleMusic)
+    let title = normalizeSong(credits.title), artist = credits.artists.map(normalizeSong).joined(), album = normalizeSong(credits.album)
+    guard !title.isEmpty, !normalizeSong(rawArtist).isEmpty, let duration = number(track["duration"]), duration > 0 else { return [] }
     // 联想搜索不识别括号中的版本；只放宽检索词，详情仍严格核对完整标题和时长。
-    let stem = trimmed(rawTitle.replacingOccurrences(of: #"\s*[（(][^）)]*[）)]"#, with: "", options: .regularExpression))
-    let queryTitle = stem.isEmpty ? rawTitle : stem
+    let stem = trimmed(credits.title.replacingOccurrences(of: #"\s*[（(][^）)]*[）)]"#, with: "", options: .regularExpression))
+    let queryTitle = stem.isEmpty ? credits.title : stem
+    let query = queryTitle + " " + credits.artists[0]
     var mids = [String]()
-    for query in [queryTitle + " " + rawArtist, queryTitle] {
+    // Apple Music 回退只用歌名和歌手联合检索，QQ 播放时保留原来的两次联想搜索。
+    for keyword in (appleMusic ? [query] : [query, queryTitle]) {
         var url = URLComponents(string: "https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg")!
-        url.queryItems = [URLQueryItem(name: "key", value: query), URLQueryItem(name: "format", value: "json")]
+        url.queryItems = [URLQueryItem(name: "key", value: keyword), URLQueryItem(name: "format", value: "json")]
         let result = try fetch(url.url!)
         guard let songs = (result["data"] as? JSONObject)?["song"] as? JSONObject else { continue }
         for song in (songs["itemlist"] as? [JSONObject] ?? []).prefix(4) {
@@ -241,15 +245,27 @@ func findQQLyrics(_ track: JSONObject, fetch: (URL) throws -> JSONObject = qqMus
         guard let result = details["song\(index)"] as? JSONObject, number(result["code"]) == 0,
               let song = (result["data"] as? JSONObject)?["track_info"] as? JSONObject,
               song["mid"] as? String == mid, number(song["id"]) != nil, let id = song["id"] as? Int, id > 0,
-              normalizeSong(song["title"] as? String ?? song["name"] as? String ?? "") == title,
               let seconds = number(song["interval"]), seconds > 0, seconds <= 86400, abs(seconds - duration) <= 4 else { continue }
-        let singers = song["singer"] as? [JSONObject] ?? []
-        let names = singers.map { normalizeSong($0["name"] as? String ?? "") }
-        let displayNames = singers.map { normalizeSong($0["title"] as? String ?? $0["name"] as? String ?? "") }
-        guard names.contains(artist) || names.joined() == artist || displayNames.contains(artist) || displayNames.joined() == artist else { continue }
+        let songTitle = song["title"] as? String ?? song["name"] as? String ?? ""
+        // 缺少歌手栏时，不能把标题中仅有的客席署名当成主唱。
+        guard let singers = song["singer"] as? [JSONObject], !singers.isEmpty else { continue }
         let recordAlbum = song["album"] as? JSONObject ?? [:]
-        candidates.append((normalizeSong(recordAlbum["name"] as? String ?? recordAlbum["title"] as? String ?? "") != album,
-                           abs(seconds - duration), id, Int(seconds)))
+        let albumName = recordAlbum["name"] as? String ?? recordAlbum["title"] as? String ?? ""
+        let names = singers.map { $0["name"] as? String ?? "" }
+        let displayNames = singers.map { $0["title"] as? String ?? $0["name"] as? String ?? "" }
+        let versions = [names, displayNames].lazy.map {
+            LyricCredits(title: songTitle, artists: $0, album: albumName, appleMusic: appleMusic)
+        }
+        guard let match = versions.first(where: { candidate in
+            guard normalizeSong(candidate.title) == title else { return false }
+            let artists = candidate.artists.map(normalizeSong)
+            // 跨曲库时必须核对完整署名，不能仅凭合唱中的一位歌手匹配独唱版。
+            if appleMusic {
+                return !artists.contains("") && (artists.joined() == artist || artists.joined(separator: "和") == artist)
+            }
+            return artists.contains(artist) || artists.joined() == artist
+        }) else { continue }
+        candidates.append((normalizeSong(match.album) != album, abs(seconds - duration), id, Int(seconds)))
     }
     guard let match = candidates.sorted(by: {
         $0.albumDiffers != $1.albumDiffers ? !$0.albumDiffers : ($0.delta != $1.delta ? $0.delta < $1.delta : $0.id < $1.id)
@@ -263,10 +279,19 @@ func findQQLyrics(_ track: JSONObject, fetch: (URL) throws -> JSONObject = qqMus
     return try parseQQLyricResponse(data)
 }
 
-func findLyrics(_ track: JSONObject) throws -> [JSONObject] {
+func findLyrics(_ track: JSONObject,
+                netease: (JSONObject) throws -> [JSONObject] = { try findNeteaseLyrics($0) },
+                qq: (JSONObject) throws -> [JSONObject] = { try findQQLyrics($0) }) throws -> [JSONObject] {
+    let source = track["source"] as? String
     // QQ 曲库与网易云不同，先按原平台匹配；未找到或平台暂不可用时保留原有检索。
-    if track["source"] as? String == "QQ 音乐", let lines = try? findQQLyrics(track), !lines.isEmpty { return lines }
-    return try findNeteaseLyrics(track)
+    if source == "QQ 音乐", let lines = try? qq(track), !lines.isEmpty { return lines }
+    guard source == "Apple Music" else { return try netease(track) }
+    // 苹果缓存由调用方优先读取。网易云没有可用时间轴才查询 QQ，避免向多个平台同时发送歌曲信息。
+    let primary = Result { try netease(track) }
+    if case let .success(lines) = primary, !lines.isEmpty { return lines }
+    let fallback = try qq(track)
+    // 网易云请求失败且 QQ 没有匹配时，保留获取失败状态，不能断言两边都没有歌词。
+    return fallback.isEmpty ? try primary.get() : fallback
 }
 
 func media(_ arguments: [String], limit: Int = 2_000_000) throws -> Data {
@@ -413,7 +438,7 @@ final class NativeMusic {
     }
     private var cache: [String: CachedLyrics] = [:], loading = Set<String>()
     private var completed = [String: Bool](), order = [String]()
-    init(appleCache: URL = AppleMusicLyrics.cacheDirectory, lookupLyrics: @escaping (JSONObject) throws -> [JSONObject] = findLyrics,
+    init(appleCache: URL = AppleMusicLyrics.cacheDirectory, lookupLyrics: @escaping (JSONObject) throws -> [JSONObject] = { try findLyrics($0) },
          lookupArtwork: @escaping (JSONObject, URL) -> String? = MusicArtwork.lookup) {
         self.appleCache = appleCache; self.lookupArtwork = lookupArtwork; self.lookupLyrics = lookupLyrics
     }

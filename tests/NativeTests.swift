@@ -254,6 +254,68 @@ import Darwin
             try rejects("QQ 拒绝失败的歌词子请求") {
                 _ = try lookup(suggestions: [["Candidate"], []], records: ["Candidate": record(qqSong("Candidate", 30))], lyricCode: 1)
             }
+
+            let apple: JSONObject = ["source": "Apple Music", "title": "風景", "artist": "樂隊",
+                                     "album": "風景 - Single", "duration": 100.5]
+            let single: JSONObject = ["mid": "Single", "id": 41, "title": "风景", "interval": 102,
+                                      "singer": [["name": "乐队"]], "album": ["name": "风景"]]
+            var compilation = single
+            compilation["mid"] = "Collection"; compilation["id"] = 42
+            compilation["interval"] = 100; compilation["album"] = ["name": "精选"]
+            let fallback = try lookup(apple, suggestions: [["Collection", "Single"]],
+                                      records: ["Collection": record(compilation), "Single": record(single)])
+            try check(fallback.queries == ["风景 乐队"] && fallback.ids == [41] && fallback.lines.count == 2,
+                      "Apple Music 仅按简体歌名和歌手查 QQ，优先匹配同名单曲")
+            for (field, wrong) in [("title", "风景 (Live)"), ("title", "风景 (feat. 小云)"), ("interval", 105),
+                                   ("singer", [["name": "其他乐队"]]), ("singer", [["name": "乐队"], ["name": "小云"]])] as [(String, Any)] {
+                var mismatch = single; mismatch[field] = wrong
+                let rejected = try lookup(apple, suggestions: [["Single"]], records: ["Single": record(mismatch)])
+                try check(rejected.ids.isEmpty, "Apple Music 回退 QQ 时排除不同版本、时长和歌手：" + field)
+            }
+            var noSinger = single; noSinger["title"] = "风景 (feat. 乐队)"; noSinger.removeValue(forKey: "singer")
+            try check(try lookup(apple, suggestions: [["Single"]], records: ["Single": record(noSinger)]).ids.isEmpty,
+                      "QQ 缺少主唱信息时不能仅凭客席署名匹配")
+            var guest = apple; guest["title"] = "風景 (feat. 小雲)"
+            var collaboration = single; collaboration["singer"] = [["name": "乐队"], ["name": "小雲"]]
+            let duetFallback = try lookup(guest, suggestions: [["Single"]], records: ["Single": record(collaboration)])
+            try check(duetFallback.ids == [41], "Apple Music 歌名中的客席与 QQ 繁体合唱署名可匹配")
+            for field in ["title", "artist", "duration"] {
+                var missing = guest; missing.removeValue(forKey: field)
+                try check(try lookup(missing, suggestions: [], records: [:]).queries.isEmpty,
+                          "Apple Music 缺少必要信息时不向 QQ 发送检索词：" + field)
+            }
+        }
+        do {
+            // 空数组代表没有时间轴，nil 模拟服务故障。记录顺序，避免无意向第二个平台发送已命中的曲目。
+            let found: [JSONObject] = [["time": 1.0, "text": "示例"]]
+            var calls = [String]()
+            func route(_ source: String, netease: [JSONObject]?, qq: [JSONObject]?) throws -> [JSONObject] {
+                calls = []
+                return try findLyrics(["source": source], netease: { _ in
+                    calls.append("网易云")
+                    guard let netease else { throw ControlError("网易云不可用") }
+                    return netease
+                }, qq: { _ in
+                    calls.append("QQ")
+                    guard let qq else { throw ControlError("QQ 不可用") }
+                    return qq
+                })
+            }
+            try check(try route("Apple Music", netease: found, qq: nil).count == 1 && calls == ["网易云"],
+                      "Apple Music 已从网易云取得时间轴时不访问 QQ")
+            try check(try route("Apple Music", netease: [], qq: found).count == 1 && calls == ["网易云", "QQ"],
+                      "Apple Music 缺少网易云时间轴时再查 QQ")
+            try check(try route("Apple Music", netease: nil, qq: found).count == 1 && calls == ["网易云", "QQ"],
+                      "网易云暂不可用时仍可从 QQ 取得歌词")
+            try check(try route("Apple Music", netease: [], qq: []).isEmpty && calls == ["网易云", "QQ"],
+                      "两边都没有时间轴时返回未匹配")
+            try rejects("网易云失败且 QQ 无匹配时保留错误") { _ = try route("Apple Music", netease: nil, qq: []) }
+            try rejects("网易云无匹配且 QQ 失败时保留错误") { _ = try route("Apple Music", netease: [], qq: nil) }
+            try check(try route("QQ 音乐", netease: found, qq: []).count == 1 && calls == ["QQ", "网易云"],
+                      "QQ 音乐播放时保留原检索顺序")
+            for source in ["网易云音乐", "Spotify"] {
+                try check(try route(source, netease: [], qq: found).isEmpty && calls == ["网易云"], "不扩展其他播放器的查询范围")
+            }
         }
         do {
             // 媒体进程、播放时间和状态可能随轮询变化，同一首歌的控制标识必须保持稳定。
@@ -561,11 +623,11 @@ import Darwin
                 counter.signal()
                 return [["time": 0.0, "text": "在线回退"]]
             }
-            func waitForLine(_ text: String, _ now: Date) throws {
+            func waitForLine(_ text: String, _ now: Date, player: NativeMusic = music) throws {
                 let deadline = Date().addingTimeInterval(2)
                 repeat {
-                    music.update(track, now: now)
-                    if (music.snapshot()["lines"] as? [JSONObject])?.first?["text"] as? String == text { return }
+                    player.update(track, now: now)
+                    if (player.snapshot()["lines"] as? [JSONObject])?.first?["text"] as? String == text { return }
                     Thread.sleep(forTimeInterval: 0.002)
                 } while Date() < deadline
                 throw ControlError("等待苹果歌词超时")
@@ -578,6 +640,9 @@ import Darwin
             let coverURL = MusicArtwork.appleURL(AppleMusicLyrics.artworkURL(track, directory: directory))
             try check(coverURL?.absoluteString == "https://is1-ssl.mzstatic.com/image/thumb/sample/640x640bb.jpg", "封面使用已核对曲目的苹果资源")
             try check(counter.wait(timeout: .now()) == .timedOut, "苹果歌词晚到时替换整份时间轴且不重复联网")
+            let cached = NativeMusic(appleCache: directory) { _ in counter.signal(); return [] }
+            try waitForLine("First line", started, player: cached)
+            try check(counter.wait(timeout: .now()) == .timedOut, "首次读取已命中苹果缓存时不查询任何在线歌词源")
             var remaster = track
             remaster["title"] = "示例歌曲 (2018 Remastering)"
             remaster["album"] = "示例专辑 (2018 Remastering)"
