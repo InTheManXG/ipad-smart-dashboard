@@ -267,20 +267,28 @@ struct ControlView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(section == "服务" ? "服务管理" : section == "连接" ? "连接与配对" : section == "控制台" ? "快捷控制台" : section == "音乐" ? "音乐同步" : section == "关于" ? "关于" : "中转站 Key")
                             .font(.largeTitle.bold())
-                        Text(section == "服务" ? "管理这台 Mac 的后台服务与登录启动" : section == "连接" ? "选择连接方式，在 iPad 上打开对应地址并配对" : section == "控制台" ? "配置网页左侧的应用和脚本快捷入口" : section == "音乐" ? "控制看板的音乐与歌词显示" : section == "关于" ? "版本信息与自动更新" : "管理这台 Mac 的中转站 Key")
-                            .font(.subheadline).foregroundStyle(.secondary).textSelection(.enabled)
+                        if section != "音乐" {
+                            Text(section == "服务" ? "管理这台 Mac 的后台服务与登录启动" : section == "连接" ? "选择连接方式，在 iPad 上打开对应地址并配对" : section == "控制台" ? "配置网页左侧的应用和脚本快捷入口" : section == "关于" ? "版本信息与自动更新" : "管理这台 Mac 的中转站 Key")
+                                .font(.subheadline).foregroundStyle(.secondary).textSelection(.enabled)
+                        }
                     }
                     Spacer()
                     if model.busy { ProgressView().controlSize(.small) }
+                    if section == "音乐" {
+                        Button { Task { await model.refresh() } } label: {
+                            Label("刷新同步状态", systemImage: "arrow.clockwise")
+                        }.labelStyle(.iconOnly).help("刷新同步状态")
+                    }
                 }
                 if section == "控制台" {
                     ConsoleSettings(model: model)
+                } else if section == "音乐" {
+                    musicSettings
                 } else {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 18) {
                             if section == "服务" { services }
                             else if section == "连接" { connection }
-                            else if section == "音乐" { musicSettings }
                             else if section == "关于" { AboutView() }
                             else { keySettings }
                         }.padding(2)
@@ -344,20 +352,20 @@ struct ControlView: View {
         }
     }
 
-    @ViewBuilder private func musicBackgroundSettings(for layout: String) -> some View {
-        Toggle("启用背景色", isOn: Binding(get: {
+    private func musicBackgroundSettings(for layout: String) -> some View {
+        Toggle("背景跟随封面变色", isOn: Binding(get: {
             layout == "standard" ? model.musicModernBackgroundEnabled : model.musicPriorityBackgroundEnabled
         }, set: { enabled in
             Task { await model.setMusicBackground(enabled, for: layout) }
-        })).toggleStyle(.switch)
-        Text("开启后，音乐区域的背景随专辑封面变色。标准和音乐优先分别记住这个开关。")
-            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }))
+        .help("标准和音乐优先分别保存背景设置。")
     }
 
-    @ViewBuilder var musicSkipSettings: some View {
+    @ViewBuilder private var musicSkipSettings: some View {
         Toggle("显示快退和快进按钮", isOn: Binding(get: { model.musicSkipEnabled }, set: { enabled in
             Task { await model.setMusicSkip(enabled: enabled, seconds: model.musicSkipSeconds) }
-        })).toggleStyle(.switch)
+        }))
+        .help("音乐优先和全屏音乐共用此设置。")
         if model.musicSkipEnabled {
             Picker("每次跳转", selection: Binding(get: { model.musicSkipSeconds }, set: { seconds in
                 Task { await model.setMusicSkip(enabled: true, seconds: seconds) }
@@ -365,80 +373,77 @@ struct ControlView: View {
                 ForEach([5, 15, 30], id: \.self) { seconds in
                     Text("\(seconds) 秒").tag(seconds)
                 }
-            }.pickerStyle(.segmented)
-            Text("音乐优先和全屏音乐共用此设置。暂停时跳转会保持暂停。")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            .help("暂停时跳转会保持暂停。")
         }
     }
 
-    var musicSettings: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            GroupBox("音乐与歌词") {
-                VStack(alignment: .leading, spacing: 12) {
-                    Toggle("启用音乐同步", isOn: Binding(get: { model.musicEnabled }, set: { enabled in
-                        Task { await model.service(enabled ? "music-start" : "music-stop") }
-                    }))
-                    Text("启用后，网页显示音乐、歌词和播放控制；关闭后隐藏整个音乐区域，任务现场占满剩余空间。")
-                        .font(.callout).foregroundStyle(.secondary)
-                    Text("同时作用于公网和局域网看板，不会退出或暂停 Mac 上的音乐播放器。")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Divider()
-                    Picker("看板布局", selection: Binding(get: { model.musicLayout }, set: { layout in
-                        Task { await model.setMusicLayout(layout) }
-                    })) {
-                        Text("标准").tag("standard")
-                        Text("音乐优先").tag("priority")
-                        Text("全屏音乐").tag("full")
-                    }.pickerStyle(.segmented)
-                    Text(model.musicLayout == "priority" ? "音乐在上、任务现场在下，音乐占据更多空间。" : model.musicLayout == "full" ? "任务现场与音乐分别占据一个整页，可左右滑动切换。" : "任务现场在上，音乐与歌词显示在下方。")
-                        .font(.callout).foregroundStyle(.secondary)
-                    Text("布局统一应用到所有已配对网页；关闭音乐同步时仅显示任务，保留所选布局。")
-                        .font(.caption).foregroundStyle(.secondary)
-                    if model.musicLayout == "standard" {
-                        Picker("音乐样式", selection: Binding(get: { model.musicModernStyleEnabled }, set: { enabled in
-                            Task { await model.setModernMusicStyle(enabled) }
-                        })) {
-                            Text("简洁").tag(false)
-                            Text("现代").tag(true)
-                        }.pickerStyle(.segmented)
-                        Text("现代样式在左侧显示专辑封面和播放控制，右侧显示歌词。")
-                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        if model.musicModernStyleEnabled { musicBackgroundSettings(for: "standard") }
-                    }
-                    if model.musicLayout == "full" || model.musicLayout == "priority" {
-                        let layout = model.musicLayout
-                        Toggle("Apple Music 样式", isOn: Binding(get: {
-                            layout == "priority" ? model.musicPriorityAppleStyleEnabled : model.musicAppleStyleEnabled
-                        }, set: { enabled in
-                            Task { await model.setAppleMusicStyle(enabled, for: layout) }
-                        })).toggleStyle(.switch)
-                        Text(layout == "full" ? "音乐优先和全屏音乐分别记住这个开关。所有播放器都可使用，背景随专辑封面变色，缺少封面时显示播放器图标。" : "音乐优先和全屏音乐分别记住这个开关。所有播放器都可使用，缺少封面时显示播放器图标。")
-                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        if layout == "priority" ? model.musicPriorityAppleStyleEnabled : model.musicAppleStyleEnabled {
-                            if layout == "priority" { musicBackgroundSettings(for: layout) }
-                            musicSkipSettings
-                        }
-                    }
-                    if model.musicLayout == "full" {
-                        Toggle("全屏音乐时隐藏「需要我」弹窗", isOn: Binding(get: { model.suppressFullMusicAttention }, set: { enabled in
-                            Task { await model.setSuppressFullMusicAttention(enabled) }
-                        })).toggleStyle(.switch)
-                        Text("默认弹出提醒。开启后，音乐页只用蓝灯提示，返回工作看板时仍会弹出待处理的问题。")
-                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    }
-                    Divider()
-                    Toggle("显示翻译", isOn: Binding(get: { model.musicTranslationEnabled }, set: { enabled in
-                        Task { await model.setMusicLyrics(translation: enabled, phonetic: model.musicPhoneticEnabled) }
-                    }))
-                    Toggle("显示发音", isOn: Binding(get: { model.musicPhoneticEnabled }, set: { enabled in
-                        Task { await model.setMusicLyrics(translation: model.musicTranslationEnabled, phonetic: enabled) }
-                    }))
-                    Text("翻译和发音可同时显示。使用 Apple Music 时，在“音乐”中打开歌词可加载苹果提供的译文和发音。两个开关只控制看板。")
-                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
+    private var musicSettings: some View {
+        Form {
+            Section {
+                Toggle("启用音乐同步", isOn: Binding(get: { model.musicEnabled }, set: { enabled in
+                    Task { await model.service(enabled ? "music-start" : "music-stop") }
+                }))
+                .fontWeight(.semibold)
+                .help("同步到公网和局域网看板。关闭后看板只显示任务，保留布局，不影响 Mac 播放。")
             }
-            Button("刷新同步状态") { Task { await model.refresh() } }
+            Section("布局与播放") {
+                Picker("看板布局", selection: Binding(get: { model.musicLayout }, set: { layout in
+                    Task { await model.setMusicLayout(layout) }
+                })) {
+                    Text("标准").tag("standard")
+                    Text("音乐优先").tag("priority")
+                    Text("全屏音乐").tag("full")
+                }
+                .help("标准布局在任务下方显示音乐，音乐优先在上方显示。全屏时左右滑动可切换任务和音乐。")
+                if model.musicLayout == "standard" {
+                    Picker("音乐样式", selection: Binding(get: { model.musicModernStyleEnabled }, set: { enabled in
+                        Task { await model.setModernMusicStyle(enabled) }
+                    })) {
+                        Text("简洁").tag(false)
+                        Text("现代").tag(true)
+                    }
+                    .help("现代样式左侧显示封面和播放控制，右侧显示歌词。")
+                    if model.musicModernStyleEnabled { musicBackgroundSettings(for: "standard") }
+                }
+                if model.musicLayout == "full" || model.musicLayout == "priority" {
+                    let layout = model.musicLayout
+                    let appleStyle = Binding(get: {
+                        layout == "priority" ? model.musicPriorityAppleStyleEnabled : model.musicAppleStyleEnabled
+                    }, set: { enabled in
+                        Task { await model.setAppleMusicStyle(enabled, for: layout) }
+                    })
+                    Toggle("Apple Music 样式", isOn: appleStyle)
+                        .help("适用于所有播放器。音乐优先和全屏音乐分别保存样式。")
+                    if appleStyle.wrappedValue {
+                        if layout == "priority" { musicBackgroundSettings(for: layout) }
+                        musicSkipSettings
+                    }
+                }
+                if model.musicLayout == "full" {
+                    Toggle("隐藏「需要我」弹窗", isOn: Binding(get: { model.suppressFullMusicAttention }, set: { enabled in
+                        Task { await model.setSuppressFullMusicAttention(enabled) }
+                    }))
+                    .help("全屏音乐页只亮蓝灯，返回工作看板时仍会弹出待处理的问题。")
+                }
+            }
+            Section("歌词") {
+                Toggle("显示翻译", isOn: Binding(get: { model.musicTranslationEnabled }, set: { enabled in
+                    Task { await model.setMusicLyrics(translation: enabled, phonetic: model.musicPhoneticEnabled) }
+                }))
+                .help("可与发音同时显示。使用 Apple Music 时，在“音乐”中打开歌词可加载译文。")
+                Toggle("显示发音", isOn: Binding(get: { model.musicPhoneticEnabled }, set: { enabled in
+                    Task { await model.setMusicLyrics(translation: model.musicTranslationEnabled, phonetic: enabled) }
+                }))
+                .help("可与翻译同时显示。使用 Apple Music 时，在“音乐”中打开歌词可加载发音。")
+            }
         }
+        .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+        .toggleStyle(.switch)
+        .pickerStyle(.segmented)
+        // 分组表单自带边距，抵消与详情页重复的部分，让卡片对齐页标题。
+        .padding([.horizontal, .top], -18)
     }
 
     var connection: some View {
