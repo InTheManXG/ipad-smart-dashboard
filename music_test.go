@@ -82,17 +82,18 @@ func TestMusicArtworkExchange(t *testing.T) {
 	song["artwork"] = art
 	upload()
 	delete(song, "artwork")
+	song["backgroundEnabled"] = true
 	if upload()["requestArtwork"] != nil {
 		t.Fatal("现代样式不应重复请求同曲封面")
 	}
 	modern := read()
-	if modern["modernStyleEnabled"] != true || modern["artwork"] != art || modern["seekSupported"] != nil ||
+	if modern["modernStyleEnabled"] != true || modern["backgroundEnabled"] != true || modern["artwork"] != art || modern["seekSupported"] != nil ||
 		modern["skipSeconds"] != nil || modern["album"] != nil {
 		t.Fatal("现代样式应只复用封面，不开放定位或附加专辑名")
 	}
 	song["modernStyleEnabled"] = false
-	if upload()["requestArtwork"] != nil || read()["artwork"] != nil {
-		t.Fatal("切回简洁没有立即清除封面")
+	if upload()["requestArtwork"] != nil || read()["artwork"] != nil || read()["backgroundEnabled"] != false {
+		t.Fatal("切回简洁没有立即清除封面和背景色")
 	}
 	song["modernStyleEnabled"] = true
 	song["artwork"] = "https://example.org/photo"
@@ -165,6 +166,43 @@ func TestMusicValidation(t *testing.T) {
 	}
 }
 
+func TestMusicBackgroundEnabled(t *testing.T) {
+	for _, test := range []struct {
+		layout, style string
+		allowed       bool
+	}{
+		{"standard", "modernStyleEnabled", true},
+		{"standard", "appleStyleEnabled", false},
+		{"priority", "appleStyleEnabled", true},
+		{"priority", "modernStyleEnabled", false},
+		{"full", "appleStyleEnabled", false},
+	} {
+		song := musicTestSnapshot()
+		song["layout"], song[test.style] = test.layout, true
+		if clean, err := validateMusic(song); err != nil || clean["backgroundEnabled"] != false {
+			t.Fatalf("旧版未传背景色开关时应默认关闭，得到 %v %v", clean, err)
+		}
+		for _, enabled := range []bool{true, false} {
+			song["backgroundEnabled"] = enabled
+			clean, err := validateMusic(song)
+			if err != nil || clean["backgroundEnabled"] != (test.allowed && enabled) {
+				t.Errorf("%s %s 背景色开关 %v 处理错误，得到 %v %v", test.layout, test.style, enabled, clean, err)
+			}
+		}
+	}
+
+	m := NewMusic()
+	if err := m.Put(Object{"state": "idle", "modernStyleEnabled": true, "backgroundEnabled": true}); err != nil {
+		t.Fatal(err)
+	}
+	m.mu.Lock()
+	m.received = time.Now().Add(-9 * time.Second)
+	m.mu.Unlock()
+	if offline := m.Get(); offline["state"] != "offline" || offline["backgroundEnabled"] != true {
+		t.Fatalf("断线后丢失背景色开关 %v", offline)
+	}
+}
+
 func TestMusicLyricVariantsValidationAndRoundTrip(t *testing.T) {
 	for _, translationEnabled := range []bool{false, true} {
 		for _, phoneticEnabled := range []bool{false, true} {
@@ -203,7 +241,7 @@ func TestMusicLyricVariantsValidationAndRoundTrip(t *testing.T) {
 		}
 	}
 	for _, state := range []string{"ready", "idle", "unavailable", "offline"} {
-		for _, field := range []string{"translationEnabled", "phoneticEnabled"} {
+		for _, field := range []string{"translationEnabled", "phoneticEnabled", "backgroundEnabled"} {
 			for _, invalid := range []any{nil, "true", 1, []any{}, Object{}} {
 				value := musicTestSnapshot()
 				value["state"], value[field] = state, invalid
@@ -243,7 +281,8 @@ func TestMusicProgressAndOfflineLayout(t *testing.T) {
 	m.received = time.Now().Add(-9 * time.Second)
 	m.mu.Unlock()
 	offline := m.Get()
-	if len(offline) != 5 || offline["state"] != "offline" || offline["enabled"] != false || offline["layout"] != "full" || offline["translationEnabled"] != true || offline["phoneticEnabled"] != true {
+	if len(offline) != 6 || offline["state"] != "offline" || offline["enabled"] != false || offline["layout"] != "full" ||
+		offline["translationEnabled"] != true || offline["phoneticEnabled"] != true || offline["backgroundEnabled"] != false {
 		t.Fatalf("offline retained song data or lost display settings: %v", offline)
 	}
 	value["playing"] = false

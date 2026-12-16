@@ -29,8 +29,10 @@ struct PairedScreen: Identifiable {
     @Published var musicEnabled = false
     @Published var musicLayout = "standard"
     @Published var musicModernStyleEnabled = false
+    @Published var musicModernBackgroundEnabled = false
     @Published var musicAppleStyleEnabled = false
     @Published var musicPriorityAppleStyleEnabled = false
+    @Published var musicPriorityBackgroundEnabled = false
     @Published var musicSkipEnabled = false
     @Published var musicSkipSeconds = 15
     @Published var suppressFullMusicAttention = false
@@ -99,8 +101,10 @@ struct PairedScreen: Identifiable {
             self.musicEnabled = result["musicEnabled"] as? Bool ?? false
             self.musicLayout = result["musicLayout"] as? String ?? "standard"
             self.musicModernStyleEnabled = result["musicModernStyleEnabled"] as? Bool ?? false
+            self.musicModernBackgroundEnabled = result["musicModernBackgroundEnabled"] as? Bool ?? false
             self.musicAppleStyleEnabled = result["musicAppleStyleEnabled"] as? Bool ?? false
             self.musicPriorityAppleStyleEnabled = result["musicPriorityAppleStyleEnabled"] as? Bool ?? false
+            self.musicPriorityBackgroundEnabled = result["musicPriorityBackgroundEnabled"] as? Bool ?? false
             self.musicSkipEnabled = result["musicSkipEnabled"] as? Bool ?? false
             self.musicSkipSeconds = result["musicSkipSeconds"] as? Int ?? 15
             self.suppressFullMusicAttention = result["suppressFullMusicAttention"] as? Bool ?? false
@@ -147,6 +151,15 @@ struct PairedScreen: Identifiable {
         await perform(["action": "music-layout", "layout": layout, "appleStyleEnabled": enabled], success: "音乐样式已更新") { _ in
             if layout == "priority" { self.musicPriorityAppleStyleEnabled = enabled }
             else { self.musicAppleStyleEnabled = enabled }
+        }
+    }
+
+    func setMusicBackground(_ enabled: Bool, for layout: String) async {
+        guard layout == musicLayout, (layout == "standard" && musicModernStyleEnabled) ||
+              (layout == "priority" && musicPriorityAppleStyleEnabled) else { return }
+        await perform(["action": "music-layout", "layout": layout, "backgroundEnabled": enabled], success: "音乐背景色已更新") { _ in
+            if layout == "standard" { self.musicModernBackgroundEnabled = enabled }
+            else { self.musicPriorityBackgroundEnabled = enabled }
         }
     }
 
@@ -331,6 +344,16 @@ struct ControlView: View {
         }
     }
 
+    @ViewBuilder private func musicBackgroundSettings(for layout: String) -> some View {
+        Toggle("启用背景色", isOn: Binding(get: {
+            layout == "standard" ? model.musicModernBackgroundEnabled : model.musicPriorityBackgroundEnabled
+        }, set: { enabled in
+            Task { await model.setMusicBackground(enabled, for: layout) }
+        })).toggleStyle(.switch)
+        Text("开启后，音乐区域的背景随专辑封面变色。标准和音乐优先分别记住这个开关。")
+            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+
     @ViewBuilder var musicSkipSettings: some View {
         Toggle("显示快退和快进按钮", isOn: Binding(get: { model.musicSkipEnabled }, set: { enabled in
             Task { await model.setMusicSkip(enabled: enabled, seconds: model.musicSkipSeconds) }
@@ -378,8 +401,9 @@ struct ControlView: View {
                             Text("简洁").tag(false)
                             Text("现代").tag(true)
                         }.pickerStyle(.segmented)
-                        Text("现代样式在左侧显示专辑封面和播放控制，右侧显示歌词。背景随封面变色。")
+                        Text("现代样式在左侧显示专辑封面和播放控制，右侧显示歌词。")
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        if model.musicModernStyleEnabled { musicBackgroundSettings(for: "standard") }
                     }
                     if model.musicLayout == "full" || model.musicLayout == "priority" {
                         let layout = model.musicLayout
@@ -388,9 +412,10 @@ struct ControlView: View {
                         }, set: { enabled in
                             Task { await model.setAppleMusicStyle(enabled, for: layout) }
                         })).toggleStyle(.switch)
-                        Text("音乐优先和全屏音乐分别记住这个开关。所有播放器都可使用，背景随专辑封面变色，缺少封面时显示播放器图标。")
+                        Text(layout == "full" ? "音乐优先和全屏音乐分别记住这个开关。所有播放器都可使用，背景随专辑封面变色，缺少封面时显示播放器图标。" : "音乐优先和全屏音乐分别记住这个开关。所有播放器都可使用，缺少封面时显示播放器图标。")
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         if layout == "priority" ? model.musicPriorityAppleStyleEnabled : model.musicAppleStyleEnabled {
+                            if layout == "priority" { musicBackgroundSettings(for: layout) }
                             musicSkipSettings
                         }
                     }

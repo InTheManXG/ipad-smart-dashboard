@@ -43,8 +43,10 @@ func nativeDispatch(_ value: JSONObject) throws -> JSONObject {
         let skip = configuredMusicSkip(config)
         var status: JSONObject = ["musicEnabled": config["musicEnabled"] as? Bool ?? true, "musicLayout": configuredMusicLayout(config), "publicURL": publicAddress(config), "dashboard": "已停止", "music": "已停止", "musicLogin": config["musicLogin"] as? Bool ?? true,
                                   "musicModernStyleEnabled": configuredModernMusicStyle(config),
+                                  "musicModernBackgroundEnabled": configuredMusicBackground(config, for: "standard"),
                                   "musicAppleStyleEnabled": configuredAppleMusicStyle(config, for: "full"),
                                   "musicPriorityAppleStyleEnabled": configuredAppleMusicStyle(config, for: "priority"),
+                                  "musicPriorityBackgroundEnabled": configuredMusicBackground(config, for: "priority"),
                                   "musicSkipEnabled": skip.enabled, "musicSkipSeconds": skip.seconds,
                                   "suppressFullMusicAttention": configuredSuppressFullMusicAttention(config),
                                   "musicTranslationEnabled": config["musicTranslationEnabled"] as? Bool ?? false, "musicPhoneticEnabled": config["musicPhoneticEnabled"] as? Bool ?? false,

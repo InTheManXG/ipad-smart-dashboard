@@ -571,6 +571,7 @@ func TestPairingLyricVariantsPreservedAcrossExchangeAndDisconnect(t *testing.T) 
 	id := registerPairingDevice(t, store)
 	song := musicTestSnapshot()
 	song["translationEnabled"], song["phoneticEnabled"] = true, true
+	song["layout"], song["appleStyleEnabled"], song["backgroundEnabled"] = "priority", true, true
 	song["lines"] = []any{Object{"time": 0, "text": "原文", "translation": "译文", "phonetic": "jyut6 man4", "private": "must-not-leak"}}
 	if _, err := store.Exchange(id, Object{"music": song}); err != nil {
 		t.Fatal(err)
@@ -596,14 +597,16 @@ func TestPairingLyricVariantsPreservedAcrossExchangeAndDisconnect(t *testing.T) 
 		t.Fatal(err)
 	}
 	music = value.(Object)
-	if music["state"] != "offline" || music["translationEnabled"] != true || music["phoneticEnabled"] != true || music["lines"] != nil || music["title"] != nil {
+	if music["state"] != "offline" || music["translationEnabled"] != true || music["phoneticEnabled"] != true ||
+		music["backgroundEnabled"] != true || music["lines"] != nil || music["title"] != nil {
 		t.Fatalf("disconnect lost display flags or retained old song: %v", music)
 	}
 	if _, err := store.Exchange(id, Object{"music": Object{"state": "idle"}}); err != nil {
 		t.Fatal(err)
 	}
 	value, err = store.Read(id, "music", "")
-	if err != nil || value.(Object)["translationEnabled"] != false || value.(Object)["phoneticEnabled"] != false || value.(Object)["lines"] != nil {
+	if err != nil || value.(Object)["translationEnabled"] != false || value.(Object)["phoneticEnabled"] != false ||
+		value.(Object)["backgroundEnabled"] != false || value.(Object)["lines"] != nil {
 		t.Fatalf("legacy/disabled display flags were not reset: %v %v", value, err)
 	}
 }

@@ -54,6 +54,9 @@ function applyMusicLayout(visible, layout, enabled, modernEnabled) {
 
 function renderArtwork(snapshot, frame) {
   const showsArtwork = appleStyle || modernStyle;
+  // 背景独立于同曲封面缓存。只换配色，不重排布局或打断正在浏览的歌词与进度拖动。
+  musicNode('music-panel').classList.toggle('plain-background',
+    showsArtwork && snapshot.layout !== 'full' && snapshot.backgroundEnabled !== true);
   const ready = showsArtwork && Number.isFinite(frame.position);
   const id = ready && /^[a-f0-9]{64}$/.test(snapshot.trackId) ? snapshot.trackId : '';
   const fallback = showsArtwork ? musicSourceIcons.get(frame.source) || './app-icon.png' : '';
@@ -513,7 +516,8 @@ async function refreshMusic() {
   } catch {
     // 断线只清除歌曲信息，保留已同步的布局与开关，避免整页突然消失。
     if (revision === musicRevision) musicSnapshot = musicSnapshot ? {state:'offline', enabled:musicSnapshot.enabled, layout:musicSnapshot.layout,
-      appleStyleEnabled:musicSnapshot.appleStyleEnabled, modernStyleEnabled:musicSnapshot.modernStyleEnabled} : null;
+      appleStyleEnabled:musicSnapshot.appleStyleEnabled, modernStyleEnabled:musicSnapshot.modernStyleEnabled,
+      backgroundEnabled:musicSnapshot.backgroundEnabled} : null;
   } finally {
     clearTimeout(timer); musicBusy = false; renderMusic();
     // 直接恢复全屏时，任务可能先于音乐返回。首轮结束后，即使未启用音乐也要恢复看板提醒。

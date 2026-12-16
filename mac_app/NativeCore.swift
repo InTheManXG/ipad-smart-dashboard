@@ -177,6 +177,19 @@ func configuredModernMusicStyle(_ config: JSONObject) -> Bool {
     guard let flag = config["musicModernStyleEnabled"] as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else { return false }
     return flag.boolValue
 }
+// 背景色按布局独立保存。切回简洁样式时保留偏好，全屏音乐沿用原有背景。
+private func musicBackgroundKey(for layout: String) -> String? {
+    switch layout {
+    case "standard": return "musicModernBackgroundEnabled"
+    case "priority": return "musicPriorityBackgroundEnabled"
+    default: return nil
+    }
+}
+func configuredMusicBackground(_ config: JSONObject, for layout: String) -> Bool {
+    guard let key = musicBackgroundKey(for: layout),
+          let flag = config[key] as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else { return false }
+    return flag.boolValue
+}
 func validatedMusicSkip(_ value: JSONObject) throws -> (enabled: Bool, seconds: Int) {
     guard let flag = value["musicSkipEnabled"] as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID(),
           let seconds = number(value["musicSkipSeconds"]), [5, 15, 30].contains(seconds) else {
@@ -206,6 +219,15 @@ func updateMusicLayout(_ config: inout JSONObject, _ value: JSONObject) throws {
     if let flag = value["appleStyleEnabled"] {
         guard let key = appleMusicStyleKey(for: layout), let enabled = flag as? NSNumber, CFGetTypeID(enabled) == CFBooleanGetTypeID() else {
             throw ControlError("音乐样式设置不正确")
+        }
+        updated[key] = enabled.boolValue
+    }
+    if let flag = value["backgroundEnabled"] {
+        // 同一请求可同时开启样式和背景，按本次更新后的样式校验。
+        let styled = layout == "standard" ? configuredModernMusicStyle(updated) : configuredAppleMusicStyle(updated, for: layout)
+        guard let key = musicBackgroundKey(for: layout), styled,
+              let enabled = flag as? NSNumber, CFGetTypeID(enabled) == CFBooleanGetTypeID() else {
+            throw ControlError("音乐背景色设置不正确")
         }
         updated[key] = enabled.boolValue
     }

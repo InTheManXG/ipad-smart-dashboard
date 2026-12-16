@@ -426,6 +426,7 @@ final class NativeMusic {
     private var layout = "standard"
     private var appleStyle = false
     private var modernStyle = false
+    private var backgroundEnabled: Bool?
     // 两种样式共用一张封面，进度定位和快进快退仍只在 Apple Music 样式下开放。
     private var showsArtwork: Bool { appleStyle || modernStyle }
     private var skipSeconds: Int?
@@ -450,11 +451,13 @@ final class NativeMusic {
         enabled = next
         if !next { value = ["state": "offline"]; artworkID = nil; artwork = nil }
     }
-    func setLayout(_ next: String, appleStyle: Bool = false, modernStyle: Bool = false, skipSeconds: Int? = nil) {
+    func setLayout(_ next: String, appleStyle: Bool = false, modernStyle: Bool = false, backgroundEnabled: Bool = false, skipSeconds: Int? = nil) {
         lock.lock(); defer { lock.unlock() }
         layout = (try? validatedMusicLayout(next)) ?? "standard"
         self.appleStyle = appleMusicStyleKey(for: layout) != nil && appleStyle
         self.modernStyle = layout == "standard" && modernStyle
+        // 背景开关不影响封面采集。全屏音乐及简洁样式的快照不携带该字段。
+        self.backgroundEnabled = showsArtwork && layout != "full" ? backgroundEnabled : nil
         self.skipSeconds = skipSeconds
         if !showsArtwork { artworkID = nil; artwork = nil }
     }
@@ -467,6 +470,7 @@ final class NativeMusic {
         result["enabled"] = enabled; result["layout"] = layout
         result["appleStyleEnabled"] = appleStyle
         result["modernStyleEnabled"] = modernStyle
+        result["backgroundEnabled"] = backgroundEnabled
         // 旧版控制台不会上报此能力，网页仍可显示它的进度，但不能向它发送定位指令。
         if appleStyle && result["state"] as? String == "ready" {
             result["seekSupported"] = true

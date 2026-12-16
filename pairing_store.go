@@ -803,7 +803,7 @@ func (s *Store) Exchange(id string, value Object) (Object, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	previous := s.snapshots[id]
-	status, song := Object{"schema": 1, "conversations": []any{}}, Object{"state": "offline", "layout": "standard", "translationEnabled": false, "phoneticEnabled": false}
+	status, song := Object{"schema": 1, "conversations": []any{}}, Object{"state": "offline", "layout": "standard", "translationEnabled": false, "phoneticEnabled": false, "backgroundEnabled": false}
 	keys, console := []any{}, []any{}
 	consoleAt := time.Time{}
 	if previous != nil {
@@ -927,7 +927,7 @@ func (s *Store) readLocked(id, kind, key string) (any, error) {
 	if item == nil || now.Sub(item.received) > freshTTL {
 		if kind == "music" {
 			enabled, layout := false, any("standard")
-			result := Object{"state": "offline", "translationEnabled": false, "phoneticEnabled": false}
+			result := Object{"state": "offline", "translationEnabled": false, "phoneticEnabled": false, "backgroundEnabled": false}
 			if item != nil {
 				enabled = true
 				if value, exists := item.music["enabled"]; exists {
@@ -936,7 +936,7 @@ func (s *Store) readLocked(id, kind, key string) (any, error) {
 				if value, exists := item.music["layout"]; exists {
 					layout = value
 				}
-				for _, key := range []string{"translationEnabled", "phoneticEnabled", "appleStyleEnabled", "modernStyleEnabled"} {
+				for _, key := range []string{"translationEnabled", "phoneticEnabled", "appleStyleEnabled", "modernStyleEnabled", "backgroundEnabled"} {
 					if value, exists := item.music[key]; exists {
 						result[key] = value
 					}

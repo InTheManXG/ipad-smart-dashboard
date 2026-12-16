@@ -52,7 +52,7 @@ func validateMusic(value any) (Object, error) {
 		}
 		result["modernStyleEnabled"] = layout == "standard" && flag
 	}
-	for _, key := range []string{"enabled", "translationEnabled", "phoneticEnabled"} {
+	for _, key := range []string{"enabled", "translationEnabled", "phoneticEnabled", "backgroundEnabled"} {
 		if raw, exists := input[key]; exists {
 			if _, ok := raw.(bool); !ok {
 				return nil, fail(400, "invalid_request")
@@ -60,6 +60,9 @@ func validateMusic(value any) (Object, error) {
 			result[key] = raw
 		}
 	}
+	// 旧版未传时默认关闭。全屏 Apple Music 的背景由网页固定显示，不受此开关控制。
+	result["backgroundEnabled"] = result["backgroundEnabled"] == true &&
+		(result["modernStyleEnabled"] == true || (layout == "priority" && result["appleStyleEnabled"] == true))
 	if state != "ready" {
 		return result, nil
 	}
@@ -212,11 +215,11 @@ func (m *Music) Get() Object {
 	defer m.mu.Unlock()
 	age := time.Since(m.received).Seconds()
 	if m.snapshot == nil || age > 8 {
-		result := Object{"state": "offline", "layout": "standard", "translationEnabled": false, "phoneticEnabled": false}
+		result := Object{"state": "offline", "layout": "standard", "translationEnabled": false, "phoneticEnabled": false, "backgroundEnabled": false}
 		// 断线只保留布局和开关，不继续展示或推演旧歌曲。
 		if m.snapshot != nil {
 			result["layout"] = m.snapshot["layout"]
-			for _, key := range []string{"enabled", "translationEnabled", "phoneticEnabled", "appleStyleEnabled", "modernStyleEnabled"} {
+			for _, key := range []string{"enabled", "translationEnabled", "phoneticEnabled", "appleStyleEnabled", "modernStyleEnabled", "backgroundEnabled"} {
 				if value, exists := m.snapshot[key]; exists {
 					result[key] = value
 				}

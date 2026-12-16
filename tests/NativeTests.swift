@@ -1193,6 +1193,35 @@ import Darwin
             try check(!configuredSuppressFullMusicAttention(settings) && configuredAppleMusicStyle(settings), "恢复默认弹窗不影响音乐样式")
         }
         do {
+            var settings: JSONObject = ["musicLayout": "full", "musicAppleStyleEnabled": true]
+            try rejects("全屏音乐仍沿用原始背景") {
+                try updateMusicLayout(&settings, ["layout": "full", "backgroundEnabled": false])
+            }
+            for (layout, style, key) in [("standard", "modernStyleEnabled", "musicModernBackgroundEnabled"),
+                                         ("priority", "appleStyleEnabled", "musicPriorityBackgroundEnabled")] {
+                try check(!configuredMusicBackground(settings, for: layout), "升级后各布局默认关闭背景色")
+                try rejects("未开启对应样式时不写背景色") {
+                    try updateMusicLayout(&settings, ["layout": layout, "backgroundEnabled": true])
+                }
+                let original = settings
+                for invalid in [1, "true", NSNull()] as [Any] {
+                    try check(!configuredMusicBackground([key: invalid], for: layout), "损坏的偏好不能启用背景色")
+                    try rejects("背景色严格校验布尔值") {
+                        try updateMusicLayout(&settings, ["layout": layout, style: true, "backgroundEnabled": invalid])
+                    }
+                    try check(NSDictionary(dictionary: settings).isEqual(to: original), "背景校验失败时布局和样式均不变")
+                }
+                try updateMusicLayout(&settings, ["layout": layout, style: true, "backgroundEnabled": true])
+                try updateMusicLayout(&settings, ["layout": layout, style: false])
+                try check(settings[key] as? Bool == true, "关闭样式仍保留该布局的背景色偏好")
+                try updateMusicLayout(&settings, ["layout": layout, style: true])
+            }
+            try updateMusicLayout(&settings, ["layout": "standard", "backgroundEnabled": false])
+            let restored = try jsonObject(jsonData(settings))
+            try check(!configuredMusicBackground(restored, for: "standard") && configuredMusicBackground(restored, for: "priority"),
+                      "切换布局并重启后，关闭现代背景不影响音乐优先")
+        }
+        do {
             var settings: JSONObject = ["musicLayout": "full"]
             try check(!configuredModernMusicStyle(settings) && !configuredModernMusicStyle(["musicModernStyleEnabled": 1]), "旧配置与数字开关沿用简洁")
             try updateMusicLayout(&settings, ["layout": "standard", "modernStyleEnabled": true])
@@ -1264,10 +1293,17 @@ import Darwin
             try check(player.snapshot()["artwork"] as? String == "b" && player.snapshot(knownArtwork:"b")["artwork"] == nil, "同一网页不重复下载封面")
             try check(player.publication(requestedArtwork:nil)["artwork"] == nil && player.publication(requestedArtwork:"a")["artwork"] == nil &&
                       player.publication(requestedArtwork:"b")["artwork"] as? String == "b", "中继只可索取当前曲目的封面")
+            try check(player.snapshot()["backgroundEnabled"] as? Bool == false, "音乐优先默认只展示封面，不启用背景色")
+            player.setLayout("priority", appleStyle: true, backgroundEnabled: true, skipSeconds: 15)
+            let priority = player.publication(requestedArtwork: nil)
+            try check(priority["backgroundEnabled"] as? Bool == true && priority["seekSupported"] as? Bool == true &&
+                      priority["skipSeconds"] as? Int == 15, "背景随心跳同步，定位和快退快进保持可用")
             player.setLayout("full", appleStyle: true)
+            try check(player.snapshot()["backgroundEnabled"] == nil, "全屏音乐不发送背景开关")
             try check(player.snapshot()["artwork"] as? String == "b", "两种样式切换复用同曲封面")
             player.setLayout("standard", modernStyle: true, skipSeconds: 15)
             let modern = player.snapshot()
+            try check(modern["backgroundEnabled"] as? Bool == false, "现代样式默认关闭背景色")
             try check(modern["modernStyleEnabled"] as? Bool == true && modern["artwork"] as? String == "b" &&
                       modern["seekSupported"] == nil && modern["skipSeconds"] == nil, "现代样式保留封面和标准控制")
             player.setLayout("standard")
@@ -1534,6 +1570,24 @@ import Darwin
         let pairURL = url.deletingLastPathComponent().appendingPathComponent("pairing/complete")
         let pairResult = try HTTPFetch.request(pairURL, body: ["code": localCode]) as! JSONObject
         let webToken = pairResult["token"] as! String
+        do {
+            let musicURL = url.deletingLastPathComponent().appendingPathComponent("music")
+            var options: JSONObject = ["musicEnabled": true, "musicModernStyleEnabled": true, "musicModernBackgroundEnabled": true,
+                                       "musicPriorityAppleStyleEnabled": true, "musicAppleStyleEnabled": true]
+            for (layout, expected) in [("standard", true), ("priority", false), ("full", nil)] as [(String, Bool?)] {
+                options["musicLayout"] = layout
+                backend.applyMusicSettings(options)
+                let song = try HTTPFetch.request(musicURL, token: webToken, header: "X-Pairing-Token") as! JSONObject
+                try check(song["backgroundEnabled"] as? Bool == expected, "局域网只同步当前布局的背景色开关")
+            }
+            for (layout, style) in [("standard", "musicModernStyleEnabled"), ("priority", "musicPriorityAppleStyleEnabled")] {
+                options["musicLayout"] = layout
+                options["musicPriorityBackgroundEnabled"] = true
+                options[style] = false
+                backend.applyMusicSettings(options)
+                try check(backend.music.snapshot()["backgroundEnabled"] == nil, "关闭样式后不发送已记住的背景偏好")
+            }
+        }
         // 与公网共用同一任务快照。旧配置默认允许弹窗，单独开启后无需等待音乐快照。
         for flag in [false, true, false] {
             var options: JSONObject = ["musicEnabled": true, "musicLayout": "full"]

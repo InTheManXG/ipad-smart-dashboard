@@ -44,6 +44,7 @@ const song = {state:'ready',enabled:true,layout:'full',trackId:'a'.repeat(64),ti
   assert.equal(nodes.get('music').classList['apple-style'],false);
   show(styled);
   const cover = nodes.get('music-cover'), backdrop = nodes.get('music-backdrop');
+  assert.equal(panel.classList['plain-background'],false,'全屏音乐保留原有背景');
   for (const image of [cover,backdrop]) image.removeAttribute = function(name){ delete this[name]; };
   assert.equal(nodes.get('music').classList['apple-style'],true);
   assert.equal(nodes.get('music-artist').textContent,'歌手 — 专辑');
@@ -65,6 +66,14 @@ const song = {state:'ready',enabled:true,layout:'full',trackId:'a'.repeat(64),ti
   assert.equal(nodes.get('music').classList['apple-style'],false);
   assert.equal(panel.parentElement,nodes.get('home'));
   assert.equal(cover.attributeWrites,writes,'布局切换复用现有封面');
+  assert.equal(panel.classList['plain-background'],true,'音乐优先未传开关时默认白底');
+  const priorityEvents = layoutEvents.length;
+  show({...styled,layout:'priority',backgroundEnabled:true,artwork:undefined});
+  assert.equal(panel.classList['plain-background'],false);
+  show({...styled,layout:'priority',backgroundEnabled:false,artwork:undefined});
+  assert.equal(panel.classList['plain-background'],true);
+  assert.equal(cover.attributeWrites,writes,'同曲切换背景不重新设置封面');
+  assert.equal(layoutEvents.length,priorityEvents,'切换背景不能触发布局重置');
   assert.equal(active,nodes.get('lyric-track').children[2],'复用原文和附加歌词');
   assert.equal(nodes.get('music-artist').textContent,'歌手 — 专辑');
   show({...styled,layout:'priority',appleStyleEnabled:false});
@@ -83,6 +92,11 @@ const song = {state:'ready',enabled:true,layout:'full',trackId:'a'.repeat(64),ti
   const modern = {...styled,layout:'standard',modernStyleEnabled:true,seekSupported:true,skipSeconds:15};
   show(modern);
   assert.equal(panel.classList['modern-style'],true);
+  assert.equal(panel.classList['plain-background'],true,'现代样式未传开关时默认白底');
+  show({...modern,backgroundEnabled:true,artwork:undefined});
+  assert.equal(panel.classList['plain-background'],false,'现代样式可以单独恢复专辑背景');
+  show({...modern,backgroundEnabled:'true'});
+  assert.equal(panel.classList['plain-background'],true,'只接受明确的布尔开关');
   assert.equal(nodes.get('lyric-track').children[1].dataset.distance,'1');
   assert.equal(nodes.get('lyric-track').children[3].dataset.distance,'1');
   assert.equal(nodes.get('lyric-track').children[4].dataset.distance,undefined);
@@ -105,6 +119,7 @@ const song = {state:'ready',enabled:true,layout:'full',trackId:'a'.repeat(64),ti
   show({...modern,trackId:'c'.repeat(64),artwork:undefined});
   assert.equal(cover.src,'./music-note.svg','现代样式缺少封面时显示当前来源');
   show({...modern,modernStyleEnabled:false});
+  assert.equal(panel.classList['plain-background'],false,'切回简洁清理配色');
   assert.equal(panel.classList['modern-style'],false);
   assert.equal(cover.src,undefined,'切回简洁不留封面');
   for (const layout of ['full','priority','standard']) {
