@@ -312,12 +312,16 @@ func playerSnapshot(_ data: Data) throws -> JSONObject {
     var bundle = player["bundleIdentifier"] as? String ?? ""
     if sources[bundle] == nil && player["parentApplicationBundleIdentifier"] as? String == "com.apple.Music" { bundle = "com.apple.Music" }
     guard let source = sources[bundle] else { return ["state": "idle"] }
-    guard let duration = number(player["duration"]), let position = number(player["elapsedTimeNow"]) ?? number(player["elapsedTime"]) else { return ["state": "unavailable"] }
+    let playing = player["playing"] as? Bool == true
+    let elapsed = number(player["elapsedTime"]), estimated = number(player["elapsedTimeNow"])
+    // QQ 音乐暂停后仍可能上报 1 倍速，估算值会继续增长。每次读取原始进度也能跟随暂停时的拖动。
+    let position = source == "QQ 音乐" && !playing ? elapsed ?? estimated : estimated ?? elapsed
+    guard let duration = number(player["duration"]), let position else { return ["state": "unavailable"] }
     let title = player["title"] as? String ?? "", artist = player["artist"] as? String ?? "", album = player["album"] as? String ?? ""
     let identity = try jsonData([bundle, title, artist, album, duration])
     let hash = SHA256.hash(data: identity).map { String(format: "%02x", $0) }.joined()
     return ["state": "ready", "title": String(title.prefix(300)), "artist": String(artist.prefix(300)), "album": String(album.prefix(300)), "source": source,
-            "trackId": hash, "playing": player["playing"] as? Bool == true, "duration": max(0, min(duration, 86400)),
+            "trackId": hash, "playing": playing, "duration": max(0, min(duration, 86400)),
             "position": max(0, min(position, duration)), "lyricsState": "loading", "lines": [JSONObject]()]
 }
 

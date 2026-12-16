@@ -337,6 +337,22 @@ import Darwin
             try check(try playerSnapshot(jsonData(mediaInfo))["trackId"] as? String != apple["trackId"] as? String, "Apple Music 切歌后不复用旧标识")
             mediaInfo["bundleIdentifier"] = "com.tencent.QQMusicMac"
             try check(try playerSnapshot(jsonData(mediaInfo))["source"] as? String == "QQ 音乐", "已识别的播放器优先于父应用")
+            // QQ 音乐暂停后仍可能上报 1 倍速，连续采样的估算进度会继续增长。
+            mediaInfo["playbackRate"] = 1
+            mediaInfo["elapsedTime"] = 13
+            for estimate in [17.65, 20.76] {
+                mediaInfo["elapsedTimeNow"] = estimate
+                let snapshot = try playerSnapshot(jsonData(mediaInfo))
+                try check(snapshot["playing"] as? Bool == false && number(snapshot["position"]) == 13,
+                          "QQ 音乐暂停时歌词进度不随估算值前进")
+            }
+            mediaInfo["elapsedTime"] = 19
+            try check(try number(playerSnapshot(jsonData(mediaInfo))["position"]) == 19, "QQ 音乐暂停拖动后采用新的实际进度")
+            mediaInfo["playing"] = true
+            try check(try number(playerSnapshot(jsonData(mediaInfo))["position"]) == 20.76, "QQ 音乐恢复播放后采用估算进度")
+            mediaInfo["playing"] = false
+            mediaInfo["elapsedTime"] = NSNull()
+            try check(try number(playerSnapshot(jsonData(mediaInfo))["position"]) == 20.76, "QQ 音乐缺少原始进度时保留可用的估算值")
             mediaInfo["bundleIdentifier"] = "example.helper"; mediaInfo["parentApplicationBundleIdentifier"] = "example.other"
             try check(try playerSnapshot(jsonData(mediaInfo))["state"] as? String == "idle", "不通过歌名猜测未知播放器")
 
