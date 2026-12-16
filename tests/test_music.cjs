@@ -79,8 +79,37 @@ const song = {state:'ready',enabled:true,layout:'full',trackId:'a'.repeat(64),ti
   assert.equal(cover.src,'./music-note.svg','切歌和非法地址均不保留旧图');
   show({...styled,state:'offline'});
   assert.equal(cover.src,'./app-icon.png');
+  // 切换标准样式只改变布局和封面。即便上游误带定位能力，标准控制栏也不能扩展。
+  const modern = {...styled,layout:'standard',modernStyleEnabled:true,seekSupported:true,skipSeconds:15};
+  show(modern);
+  assert.equal(panel.classList['modern-style'],true);
+  assert.equal(nodes.get('lyric-track').children[1].dataset.distance,'1');
+  assert.equal(nodes.get('lyric-track').children[3].dataset.distance,'1');
+  assert.equal(nodes.get('lyric-track').children[4].dataset.distance,undefined);
+  assert.equal(nodes.get('music-artist').textContent,'歌手');
+  assert.equal(nodes.get('music-duration').textContent,'1:40');
+  assert.equal(nodes.get('music-source').textContent,'网易云音乐');
+  assert.equal(nodes.get('music-seek').hidden,true);
+  assert.equal(nodes.get('music-skip-back').hidden,true);
+  assert.equal(cover.src,'data:image/jpeg;base64,/9j/AA==');
+  assert.equal(backdrop.src,cover.src);
+  show({...modern,artwork:undefined,position:5.1});
+  assert.equal(cover.src,'data:image/jpeg;base64,/9j/AA==','同曲省略图片时不闪烁');
+  const modernLine = nodes.get('lyric-track').children[2];
+  modernLine.clientWidth = 320; modernLine.scrollWidth = 400;
+  windowEvents.get('resize')();
+  assert.equal(modernLine.dataset.long,'true','旋转后按新宽度调整长句');
+  modernLine.clientWidth = 500;
+  windowEvents.get('resize')();
+  assert.equal(modernLine.dataset.long,undefined,'恢复宽屏后还原字号');
+  show({...modern,trackId:'c'.repeat(64),artwork:undefined});
+  assert.equal(cover.src,'./music-note.svg','现代样式缺少封面时显示当前来源');
+  show({...modern,modernStyleEnabled:false});
+  assert.equal(panel.classList['modern-style'],false);
+  assert.equal(cover.src,undefined,'切回简洁不留封面');
   for (const layout of ['full','priority','standard']) {
-    show({...styled,layout,appleStyleEnabled:layout==='standard'});
+    show({...styled,layout,appleStyleEnabled:layout==='standard',modernStyleEnabled:layout!=='standard'});
+    assert.equal(panel.classList['modern-style'],false);
     assert.equal(nodes.get('music').classList['apple-style'],false);
     assert.equal(nodes.get('home').classList['apple-style'],false);
     assert.equal(nodes.get('music-panel'),panel);

@@ -822,7 +822,7 @@ func (s *Store) Exchange(id string, value Object) (Object, error) {
 			return nil, err
 		}
 		// 封面仅随首次请求上传。只复用本设备同一首歌，停用、切歌和断线均丢弃。
-		if next["appleStyleEnabled"] == true && next["enabled"] != false && next["artwork"] == nil &&
+		if musicNeedsArtwork(next) && next["artwork"] == nil &&
 			song["artwork"] != nil && next["trackId"] == song["trackId"] {
 			next["artwork"] = song["artwork"]
 		}
@@ -914,7 +914,7 @@ func (s *Store) Exchange(id string, value Object) (Object, error) {
 		return nil, err
 	}
 	state["commands"] = commands
-	if _, hasMusic := value["music"]; hasMusic && song["appleStyleEnabled"] == true && song["enabled"] != false && song["artwork"] == nil {
+	if _, hasMusic := value["music"]; hasMusic && musicNeedsArtwork(song) && song["artwork"] == nil {
 		if id, _ := song["trackId"].(string); id != "" {
 			state["requestArtwork"] = id
 		}
@@ -936,7 +936,7 @@ func (s *Store) readLocked(id, kind, key string) (any, error) {
 				if value, exists := item.music["layout"]; exists {
 					layout = value
 				}
-				for _, key := range []string{"translationEnabled", "phoneticEnabled", "appleStyleEnabled"} {
+				for _, key := range []string{"translationEnabled", "phoneticEnabled", "appleStyleEnabled", "modernStyleEnabled"} {
 					if value, exists := item.music[key]; exists {
 						result[key] = value
 					}

@@ -182,6 +182,128 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
 @media(max-width:540px){.music-panel{grid-template-columns:repeat(4,minmax(0,1fr));grid-template-rows:auto auto minmax(0,1fr) 44px;min-height:250px}.music-panel>.music-meta,.music-panel>.music-timeline,.music-panel>.lyric-lines{grid-column:1/-1}.music-control{grid-row:4;margin-block:0}#music-toggle{grid-column:3}#music-next{grid-column:4}#music-control-result{bottom:50px}}
 
 
+/* 标准布局的现代样式沿用原卡片高度。左侧四个键与进度条共用列，右侧固定留给歌词。 */
+.home-page>.music-panel.modern-style{
+  --cover:clamp(128px,min(14.5vw,17dvh + 20px),212px);
+  --ink:#fff;--muted:#ffffffe0;--line:#ffffff40;
+  isolation:isolate;border:0;color:var(--ink);background:#292530;gap:0;padding:6px 0;
+  text-shadow:0 1px 5px #16091a36;
+  grid-template-columns:2.6% [art] var(--cover) 2% [info] repeat(4,minmax(0,1fr)) [words] 60%;
+  grid-template-rows:minmax(0,1fr) 32px calc(var(--cover)*.38) calc(var(--cover)*.24) calc(var(--cover)*.38) minmax(0,1fr)
+}
+/* 低分辨率背景保留封面两侧的色差，渐暗层保证浅色专辑上的文字对比度。 */
+.modern-style #music-backdrop{
+  position:absolute;z-index:-2;left:37.5%;top:37.5%;width:25%;height:25%;object-fit:fill;
+  transform:scale(5.4);filter:blur(18px) saturate(1.95) brightness(1.26);opacity:.94;pointer-events:none
+}
+.modern-style #music-backdrop[data-fallback="true"]{opacity:.33}
+.modern-style::before{
+  content:"";position:absolute;z-index:-1;inset:0;pointer-events:none;
+  background:linear-gradient(112deg,#31101e54,#310c2878 44%,#220c2abb)
+}
+.modern-style .music-source{
+  position:static;grid-column:art/words;grid-row:2;align-self:start;
+  color:var(--ink);font-size:clamp(13px,1.3vw,17px);font-weight:500
+}
+.modern-style .music-source-logo{width:21px;height:21px;border-radius:5px}
+.modern-style #music-cover{
+  grid-column:art;grid-row:3/6;width:var(--cover);height:var(--cover);
+  object-fit:cover;border-radius:12%;box-shadow:0 3px 12px #0003,0 1px 3px #0002
+}
+.modern-style #music-cover[data-fallback="true"]{object-fit:contain;padding:calc(var(--cover)*.27);background:#ffffff16}
+.modern-style .music-meta{grid-column:info/words;grid-row:3;flex-direction:column;align-items:stretch;gap:3px}
+.modern-style #music-title{font-size:clamp(21px,2.55vw,calc(var(--cover)*.18));line-height:1.15;font-weight:620}
+.modern-style #music-artist{font-size:clamp(15px,1.72vw,calc(var(--cover)*.12));line-height:1.2;font-weight:450}
+.modern-style .music-timeline{grid-column:info/words;grid-row:4;gap:clamp(6px,.9vw,14px);width:100%;will-change:transform}
+.modern-style .music-time{font-size:clamp(12px,1.15vw,16px);font-weight:550;color:var(--ink)}
+.modern-style #music-progress{height:5px;--muted:#fff}
+.modern-style .music-control{
+  grid-row:5;margin:0;place-self:center;width:min(100%,64px);height:min(100%,56px);
+  color:var(--ink);-webkit-tap-highlight-color:transparent
+}
+.modern-style #music-replay{grid-column:-6}
+.modern-style #music-previous{grid-column:-5}
+.modern-style #music-toggle{grid-column:-4;color:var(--ink)}
+.modern-style #music-next{grid-column:-3}
+.modern-style .music-control:active:not(:disabled){background:#ffffff24}
+.modern-style .music-control svg{width:clamp(25px,2.7vw,36px);height:auto;fill:currentColor;stroke-width:2.6}
+.modern-style #music-replay svg{fill:none;stroke-width:2.3}
+.modern-style #music-toggle svg{width:clamp(31px,3.25vw,44px);height:auto}
+.modern-style #music-toggle .pause-icon{stroke-width:4.5}
+.modern-style #music-control-result{width:max-content;line-height:1.4;background:#1e1628ed;color:#fff}
+/* 未授权时用控制栏本身显示指引，避免悬浮提示遮住歌词或半截按钮。 */
+.modern-style:has(#music-control-result:not(:empty)) .music-control:disabled{visibility:hidden}
+.modern-style:has(#music-toggle:disabled) #music-control-result{
+  position:static;grid-column:info/words;grid-row:5;transform:none;max-width:100%;
+  padding:2px 4px;justify-self:center;line-height:1.25;background:transparent
+}
+.home-page .modern-style .lyric-lines{
+  --lyric-step:clamp(50px,7.45dvh + 9px,100px);--lyric-size:min(3.5vw,calc(var(--lyric-step)*.53));
+  grid-column:words;grid-row:1/-1;min-height:0;padding-inline:3%;mask-image:none;-webkit-mask-image:none
+}
+/* 附加行只在当前句展开。三句的中心间距固定，切换发音或翻译不会推挤相邻歌词。 */
+.modern-style #lyric-track{top:50%}
+.modern-style .lyric-line{
+  height:var(--lyric-step);line-height:var(--lyric-step);padding:0;
+  color:var(--ink);letter-spacing:0;opacity:0;font-size:var(--lyric-size);font-weight:450;
+  transform:scale(.6)
+}
+.modern-style .lyric-line[data-details="true"]{line-height:1.18;overflow:visible;gap:0}
+.modern-style .lyric-original,.modern-style .lyric-extra{flex:none}
+.modern-style .lyric-line[data-distance="1"]{opacity:.78}
+.modern-style .lyric-line.active{opacity:1;transform:scale(1);font-weight:600}
+.modern-style .lyric-extra{max-height:0;font-size:.5em;font-weight:400;opacity:0}
+.modern-style .lyric-line.active .lyric-extra{max-height:1.3em;opacity:.8}
+/* 长句优先完整显示，译文与发音各自保留一行，不改变滚动步距。 */
+.modern-style .lyric-line[data-long]{font-size:max(14px,calc(var(--lyric-size)*.72));line-height:1.16}
+.modern-style .lyric-line[data-long]:not([data-details]),
+.modern-style .lyric-line[data-long] .lyric-original{
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;white-space:normal;overflow-wrap:anywhere;text-wrap:balance
+}
+.modern-style .lyric-line[data-long]:not([data-details]){
+  -webkit-box-pack:center;clip-path:inset(max(0px,50% - 1.16em) 0)
+}
+.modern-style .lyric-line[data-long] .lyric-extra{font-size:max(10px,.58em)}
+@media(prefers-reduced-motion:no-preference){
+  .modern-style #lyric-track.smooth .lyric-extra{transition:max-height .6s linear,opacity .6s linear}
+}
+/* 竖屏将时间轴和控制栏扩展到左栏全宽，给歌名和触控区域留出空间。 */
+@media(max-width:900px){
+  .home-page>.music-panel.modern-style{
+    --cover:clamp(72px,min(12vw,12dvh),108px);
+    grid-template-columns:2.6% [art info] repeat(4,minmax(0,1fr)) [words] 60%;
+    grid-template-rows:minmax(0,1fr) 28px var(--cover) clamp(26px,4dvh,42px) 44px minmax(0,1fr)
+  }
+  .modern-style #music-cover{grid-row:3;grid-column:art/words}
+  .modern-style .music-meta{padding-left:calc(var(--cover) + 14px)}
+  .home-page .modern-style .lyric-lines{--lyric-size:min(4vw,calc(var(--lyric-step)*.52))}
+}
+/* 手机纵向排布，沿用底部四个至少 44px 高的触控区。 */
+@media(max-width:600px){
+  .home-page>.music-panel.modern-style{
+    --cover:54px;min-height:250px;padding:8px 14px;
+    grid-template-columns:repeat(4,minmax(0,1fr));grid-template-rows:17px 40px 24px minmax(0,1fr) 44px
+  }
+  .modern-style #music-cover{grid-column:1/-1;grid-row:1/3}
+  .modern-style .music-source,.modern-style .music-meta{grid-column:1/-1;padding-left:66px;gap:1px}
+  .modern-style .music-source{grid-row:1;gap:4px;font-size:11px;line-height:14px}
+  .modern-style .music-source-logo{width:14px;height:14px;border-radius:3px}
+  .modern-style .music-meta{grid-row:2}
+  .modern-style #music-title{font-size:17px}
+  .modern-style #music-artist{font-size:13px}
+  .modern-style .music-timeline{grid-row:3;grid-column:1/-1}
+  .home-page .modern-style .lyric-lines{
+    --lyric-step:clamp(39px,4.7dvh,50px);--lyric-size:clamp(17px,2.25dvh,26px);grid-column:1/-1;grid-row:4;padding:0
+  }
+  .modern-style .lyric-line[data-long]:not(.active) .lyric-original{-webkit-line-clamp:1}
+  .modern-style #music-replay{grid-column:1}
+  .modern-style #music-previous{grid-column:2}
+  .modern-style #music-toggle{grid-column:3}
+  .modern-style #music-next{grid-column:4}
+  .modern-style #music-control-result{bottom:4px;max-width:98%}
+  .modern-style:has(#music-toggle:disabled) #music-control-result{grid-column:1/-1}
+}
+
 /* 常亮开启时显示勾选；不可用入口置灰，不显示可点击的悬停反馈。 */
 #wake[aria-pressed="true"]::before{content:"✓";margin-right:6px}#wake:disabled{background:#f2f3f5;border-color:#e7e8ec;color:var(--muted);opacity:1;cursor:not-allowed}
 /* 常亮未生效的红点持续到恢复或主动关闭，与短暂浮动提醒互补。 */

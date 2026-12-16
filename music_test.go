@@ -72,10 +72,35 @@ func TestMusicArtworkExchange(t *testing.T) {
 	}
 	song["layout"], song["appleStyleEnabled"] = "standard", true
 	if upload()["requestArtwork"] != nil || read()["artwork"] != nil || read()["appleStyleEnabled"] == true {
-		t.Fatal("标准布局保留了新样式")
+		t.Fatal("简洁样式保留了 Apple Music 的封面")
+	}
+	delete(song, "artwork")
+	song["modernStyleEnabled"], song["seekSupported"], song["skipSeconds"] = true, true, 15
+	if upload()["requestArtwork"] != song["trackId"] {
+		t.Fatal("现代样式没有请求当前曲目的封面")
+	}
+	song["artwork"] = art
+	upload()
+	delete(song, "artwork")
+	if upload()["requestArtwork"] != nil {
+		t.Fatal("现代样式不应重复请求同曲封面")
+	}
+	modern := read()
+	if modern["modernStyleEnabled"] != true || modern["artwork"] != art || modern["seekSupported"] != nil ||
+		modern["skipSeconds"] != nil || modern["album"] != nil {
+		t.Fatal("现代样式应只复用封面，不开放定位或附加专辑名")
+	}
+	song["modernStyleEnabled"] = false
+	if upload()["requestArtwork"] != nil || read()["artwork"] != nil {
+		t.Fatal("切回简洁没有立即清除封面")
+	}
+	song["modernStyleEnabled"] = true
+	song["artwork"] = "https://example.org/photo"
+	if _, err := validateMusic(song); err == nil {
+		t.Fatal("现代样式不能使用外部封面地址")
 	}
 	song["layout"], song["appleStyleEnabled"] = "full", false
-	if upload()["requestArtwork"] != nil || read()["artwork"] != nil {
+	if upload()["requestArtwork"] != nil || read()["artwork"] != nil || read()["modernStyleEnabled"] == true {
 		t.Fatal("关闭样式后仍在传图")
 	}
 	song["appleStyleEnabled"] = "true"
@@ -92,6 +117,7 @@ func musicTestSnapshot() Object {
 
 func TestMusicValidation(t *testing.T) {
 	invalid := []Object{
+		{"modernStyleEnabled": 1}, {"modernStyleEnabled": "true"},
 		{"position": math.NaN()}, {"duration": math.Inf(1)}, {"playing": 1}, {"enabled": "true"}, {"title": strings.Repeat("中", 301)},
 		{"lines": []any{Object{"time": float64(-1), "text": "bad"}}},
 		{"lines": []any{Object{"time": float64(2), "text": "a"}, Object{"time": float64(1), "text": "b"}}},

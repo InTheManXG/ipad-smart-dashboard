@@ -28,6 +28,7 @@ struct PairedScreen: Identifiable {
     @Published var dashboard = "正在检查…"
     @Published var musicEnabled = false
     @Published var musicLayout = "standard"
+    @Published var musicModernStyleEnabled = false
     @Published var musicAppleStyleEnabled = false
     @Published var musicPriorityAppleStyleEnabled = false
     @Published var musicSkipEnabled = false
@@ -97,6 +98,7 @@ struct PairedScreen: Identifiable {
             self.dashboard = result["dashboard"] as? String ?? "未知"
             self.musicEnabled = result["musicEnabled"] as? Bool ?? false
             self.musicLayout = result["musicLayout"] as? String ?? "standard"
+            self.musicModernStyleEnabled = result["musicModernStyleEnabled"] as? Bool ?? false
             self.musicAppleStyleEnabled = result["musicAppleStyleEnabled"] as? Bool ?? false
             self.musicPriorityAppleStyleEnabled = result["musicPriorityAppleStyleEnabled"] as? Bool ?? false
             self.musicSkipEnabled = result["musicSkipEnabled"] as? Bool ?? false
@@ -130,6 +132,13 @@ struct PairedScreen: Identifiable {
     func setMusicLayout(_ layout: String) async {
         await perform(["action": "music-layout", "layout": layout], success: "音乐布局已更新") { _ in
             self.musicLayout = layout
+        }
+    }
+
+    func setModernMusicStyle(_ enabled: Bool) async {
+        guard musicLayout == "standard" else { return }
+        await perform(["action": "music-layout", "layout": "standard", "modernStyleEnabled": enabled], success: "音乐样式已更新") { _ in
+            self.musicModernStyleEnabled = enabled
         }
     }
 
@@ -362,6 +371,16 @@ struct ControlView: View {
                         .font(.callout).foregroundStyle(.secondary)
                     Text("布局统一应用到所有已配对网页；关闭音乐同步时仅显示任务，保留所选布局。")
                         .font(.caption).foregroundStyle(.secondary)
+                    if model.musicLayout == "standard" {
+                        Picker("音乐样式", selection: Binding(get: { model.musicModernStyleEnabled }, set: { enabled in
+                            Task { await model.setModernMusicStyle(enabled) }
+                        })) {
+                            Text("简洁").tag(false)
+                            Text("现代").tag(true)
+                        }.pickerStyle(.segmented)
+                        Text("现代样式在左侧显示专辑封面和播放控制，右侧显示歌词。背景随封面变色。")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
                     if model.musicLayout == "full" || model.musicLayout == "priority" {
                         let layout = model.musicLayout
                         Toggle("Apple Music 样式", isOn: Binding(get: {

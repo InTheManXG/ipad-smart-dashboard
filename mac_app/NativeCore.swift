@@ -172,6 +172,11 @@ func configuredAppleMusicStyle(_ config: JSONObject, for layout: String? = nil) 
           let flag = config[key] as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else { return false }
     return flag.boolValue
 }
+// 标准布局单独记住样式。旧配置和非布尔值沿用简洁，不自动获取封面。
+func configuredModernMusicStyle(_ config: JSONObject) -> Bool {
+    guard let flag = config["musicModernStyleEnabled"] as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else { return false }
+    return flag.boolValue
+}
 func validatedMusicSkip(_ value: JSONObject) throws -> (enabled: Bool, seconds: Int) {
     guard let flag = value["musicSkipEnabled"] as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID(),
           let seconds = number(value["musicSkipSeconds"]), [5, 15, 30].contains(seconds) else {
@@ -192,6 +197,12 @@ func updateMusicLayout(_ config: inout JSONObject, _ value: JSONObject) throws {
     let layout = try validatedMusicLayout(value["layout"])
     // 只修改请求中指定的选项，全部校验通过再写回，切换布局保留各自的偏好。
     var updated = config
+    if let flag = value["modernStyleEnabled"] {
+        guard layout == "standard", let enabled = flag as? NSNumber, CFGetTypeID(enabled) == CFBooleanGetTypeID() else {
+            throw ControlError("标准音乐样式设置不正确")
+        }
+        updated["musicModernStyleEnabled"] = enabled.boolValue
+    }
     if let flag = value["appleStyleEnabled"] {
         guard let key = appleMusicStyleKey(for: layout), let enabled = flag as? NSNumber, CFGetTypeID(enabled) == CFBooleanGetTypeID() else {
             throw ControlError("音乐样式设置不正确")

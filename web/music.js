@@ -14,7 +14,7 @@ let musicControlBusy = false, musicRevision = 0;
 let musicControlAllowed = false;
 let musicInvalidated = false;
 let musicLayoutKey = '';
-let appleStyle = false, artworkTrack = '', artworkSource = '';
+let appleStyle = false, modernStyle = false, artworkTrack = '', artworkSource = '';
 const musicControlMessage = globalThis.controlRequiredMessage;
 // 来源由 Mac 上报，只能映射到看板自己的静态资源。
 const musicSourceIcons = new Map([
@@ -23,19 +23,21 @@ const musicSourceIcons = new Map([
   ['网易云音乐', './music-note.svg']
 ]);
 
-function applyMusicLayout(visible, layout, enabled) {
+function applyMusicLayout(visible, layout, enabled, modernEnabled) {
   const mode = ['priority', 'full'].includes(layout) ? layout : 'standard';
   const full = visible && mode === 'full';
   const priority = visible && mode === 'priority';
   appleStyle = (full || priority) && enabled === true;
-  const key = `${visible}:${mode}:${appleStyle}`;
+  modernStyle = visible && layout === 'standard' && modernEnabled === true;
+  const key = `${visible}:${mode}:${appleStyle}:${modernStyle}`;
   if (key === musicLayoutKey) return;
   musicLayoutKey = key;
   resetMusicGestures();
   lyricViewport.scrollTop = 0;
   lastLyricFrame = null;
   const home = musicNode('home'), page = musicNode('music'), panel = musicNode('music-panel');
-  // 两种布局复用播放器，只给当前容器加样式，避免切回首页时残留全屏状态。
+  // 复用同一个播放器，切换布局时只应用各自保存的样式。
+  panel.classList.toggle('modern-style', modernStyle);
   page.classList.toggle('apple-style', full && appleStyle);
   home.classList.toggle('apple-style', priority && appleStyle);
   home.classList.toggle('music-hidden', !visible || full);
@@ -51,9 +53,10 @@ function applyMusicLayout(visible, layout, enabled) {
 }
 
 function renderArtwork(snapshot, frame) {
-  const ready = appleStyle && Number.isFinite(frame.position);
+  const showsArtwork = appleStyle || modernStyle;
+  const ready = showsArtwork && Number.isFinite(frame.position);
   const id = ready && /^[a-f0-9]{64}$/.test(snapshot.trackId) ? snapshot.trackId : '';
-  const fallback = appleStyle ? musicSourceIcons.get(frame.source) || './app-icon.png' : '';
+  const fallback = showsArtwork ? musicSourceIcons.get(frame.source) || './app-icon.png' : '';
   if (artworkTrack && id === artworkTrack) return;
   // 快照不提供任意图片地址。只接受原生端生成的有界 JPEG，切歌和退出样式都立即清除旧图。
   const data = id && snapshot.artwork;
@@ -205,11 +208,21 @@ function renderLyrics(snapshot, frame, interactive = false) {
       const className = i === active ? 'lyric-line active' : 'lyric-line';
       if (line.className !== className) line.className = className;
       // 老款 iPad 仅对当前句附近几行做模糊，避免整首歌词都创建滤镜层。
-      if (appleStyle && distance > 0 && distance <= 3) line.dataset.distance = String(distance);
+      if ((appleStyle && distance > 0 && distance <= 3) || (modernStyle && distance === 1)) line.dataset.distance = String(distance);
       else if (line.dataset.distance !== undefined) delete line.dataset.distance;
+      if (!smooth && line.dataset.long !== undefined) delete line.dataset.long;
+    }
+    if (modernStyle) {
+      // 只量可见的三句，用实际字宽识别长句。旋转或切换布局后按新宽度重算。
+      const longLines = [];
+      for (let i = Math.max(0, active - 1); i <= Math.min(track.children.length - 1, active + 1); i++) {
+        const line = track.children[i], original = line.firstElementChild || line;
+        if (!line.dataset.long && original.scrollWidth > original.clientWidth) longLines.push(line);
+      }
+      for (const line of longLines) line.dataset.long = 'true';
     }
   }
-  if (appleStyle || track.dataset.details === 'true') {
+  if (appleStyle || modernStyle || track.dataset.details === 'true') {
     // 附加语言行高度各不相同，按真实位置居中，不能继续按固定行距滚动。
     if (reposition) {
       const current = track.children[active];
@@ -245,7 +258,7 @@ function renderSkipButtons(interactive) {
 function renderMusic() {
   // 未配置或已停用时不占位；启用但暂时未播放仍保留音乐区域。
   const visible = !!musicSnapshot && (musicSnapshot.enabled === true || (musicSnapshot.enabled !== false && musicSnapshot.state !== 'offline'));
-  applyMusicLayout(visible, musicSnapshot?.layout, musicSnapshot?.appleStyleEnabled);
+  applyMusicLayout(visible, musicSnapshot?.layout, musicSnapshot?.appleStyleEnabled, musicSnapshot?.modernStyleEnabled);
   const elapsed = (performance.now() - musicReceived) / 1000;
   const interactive = appleStyle && musicControlAllowed && musicSnapshot?.seekSupported === true &&
     musicSnapshot.state === 'ready' && !!musicSnapshot.trackId && musicSnapshot.duration > 0 && elapsed <= 8;
@@ -499,7 +512,8 @@ async function refreshMusic() {
     musicReceived = musicSnapshot.state === 'ready' && musicSnapshot.playing ? (started + received) / 2 : received;
   } catch {
     // 断线只清除歌曲信息，保留已同步的布局与开关，避免整页突然消失。
-    if (revision === musicRevision) musicSnapshot = musicSnapshot ? {state:'offline', enabled:musicSnapshot.enabled, layout:musicSnapshot.layout, appleStyleEnabled:musicSnapshot.appleStyleEnabled} : null;
+    if (revision === musicRevision) musicSnapshot = musicSnapshot ? {state:'offline', enabled:musicSnapshot.enabled, layout:musicSnapshot.layout,
+      appleStyleEnabled:musicSnapshot.appleStyleEnabled, modernStyleEnabled:musicSnapshot.modernStyleEnabled} : null;
   } finally {
     clearTimeout(timer); musicBusy = false; renderMusic();
     // 直接恢复全屏时，任务可能先于音乐返回。首轮结束后，即使未启用音乐也要恢复看板提醒。

@@ -1194,20 +1194,27 @@ import Darwin
         }
         do {
             var settings: JSONObject = ["musicLayout": "full"]
+            try check(!configuredModernMusicStyle(settings) && !configuredModernMusicStyle(["musicModernStyleEnabled": 1]), "旧配置与数字开关沿用简洁")
+            try updateMusicLayout(&settings, ["layout": "standard", "modernStyleEnabled": true])
             try check(!configuredAppleMusicStyle(settings) && !configuredAppleMusicStyle(["musicLayout": "full", "musicAppleStyleEnabled": NSNumber(value: 1)]), "旧配置和异常值均不启用新样式")
             try updateMusicLayout(&settings, ["layout": "full", "appleStyleEnabled": true])
             for layout in ["standard", "priority", "full"] {
                 try updateMusicLayout(&settings, ["layout": layout])
                 let restored = try jsonObject(jsonData(settings))
                 try check(configuredAppleMusicStyle(restored) == (layout == "full"), "旧版全屏开关不能替音乐优先开启样式")
+                try check(configuredModernMusicStyle(restored), "切换布局后仍记住标准布局的现代偏好")
                 try check(configuredAppleMusicStyle(restored, for: "full"), "切换布局后仍能读回全屏偏好")
             }
             for invalid in [1, "true", NSNull()] as [Any] {
+                try rejects("现代样式严格校验布尔值") { try updateMusicLayout(&settings, ["layout": "standard", "modernStyleEnabled": invalid]) }
                 for layout in ["priority", "full"] {
                     try rejects("样式严格校验布尔值") { try updateMusicLayout(&settings, ["layout": layout, "appleStyleEnabled": invalid]) }
                 }
             }
-            try rejects("标准布局不能写样式") { try updateMusicLayout(&settings, ["layout": "standard", "appleStyleEnabled": true]) }
+            try rejects("标准布局不能写 Apple Music 样式") { try updateMusicLayout(&settings, ["layout": "standard", "appleStyleEnabled": true]) }
+            try rejects("只有标准布局可写现代样式") { try updateMusicLayout(&settings, ["layout": "priority", "modernStyleEnabled": false]) }
+            try updateMusicLayout(&settings, ["layout": "standard", "modernStyleEnabled": false])
+            try check(!configuredModernMusicStyle(settings) && configuredAppleMusicStyle(settings, for: "full"), "切回简洁不影响全屏样式")
             try updateMusicLayout(&settings, ["layout": "priority", "appleStyleEnabled": true])
             try check(configuredAppleMusicStyle(settings) && configuredAppleMusicStyle(settings, for: "full"), "两个样式可以同时记为开启")
             try updateMusicLayout(&settings, ["layout": "full", "appleStyleEnabled": false])
@@ -1241,7 +1248,7 @@ import Darwin
             player.update(a)
             player.setLayout("standard", appleStyle: true)
             player.update(a)
-            try check(player.snapshot()["appleStyleEnabled"] as? Bool == false && started.wait(timeout: .now() + 0.02) == .timedOut, "标准布局和未开启样式时不取图")
+            try check(player.snapshot()["appleStyleEnabled"] as? Bool == false && started.wait(timeout: .now() + 0.02) == .timedOut, "简洁和未开启样式时不取图")
             player.setLayout("priority", appleStyle: true)
             player.update(a)
             try check(started.wait(timeout: .now() + 2) == .success, "仅主动启用后加载封面")
@@ -1259,7 +1266,18 @@ import Darwin
                       player.publication(requestedArtwork:"b")["artwork"] as? String == "b", "中继只可索取当前曲目的封面")
             player.setLayout("full", appleStyle: true)
             try check(player.snapshot()["artwork"] as? String == "b", "两种样式切换复用同曲封面")
-            player.setLayout("priority")
+            player.setLayout("standard", modernStyle: true, skipSeconds: 15)
+            let modern = player.snapshot()
+            try check(modern["modernStyleEnabled"] as? Bool == true && modern["artwork"] as? String == "b" &&
+                      modern["seekSupported"] == nil && modern["skipSeconds"] == nil, "现代样式保留封面和标准控制")
+            player.setLayout("standard")
+            try check(player.snapshot()["artwork"] == nil && player.snapshot()["modernStyleEnabled"] as? Bool == false, "简洁清除同曲封面")
+            player.setLayout("standard", modernStyle: true)
+            player.update(a)
+            try check(started.wait(timeout: .now() + 2) == .success, "现代样式主动取图")
+            player.setLayout("priority", modernStyle: true)
+            release.signal()
+            try check(player.snapshot()["modernStyleEnabled"] as? Bool == false, "现代样式不能套用到音乐优先")
             try check(player.snapshot()["artwork"] == nil && player.snapshot()["appleStyleEnabled"] as? Bool == false, "关闭样式立即清空图片")
         }
         try check(configuredMusicLayout(["musicLayout": "future"]) == "standard", "未知配置布局安全回退")

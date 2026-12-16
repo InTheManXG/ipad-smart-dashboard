@@ -425,6 +425,9 @@ final class NativeMusic {
     private var value: JSONObject = ["state": "offline"], received = 0.0, enabled = true
     private var layout = "standard"
     private var appleStyle = false
+    private var modernStyle = false
+    // 两种样式共用一张封面，进度定位和快进快退仍只在 Apple Music 样式下开放。
+    private var showsArtwork: Bool { appleStyle || modernStyle }
     private var skipSeconds: Int?
     private let lookupArtwork: (JSONObject, URL) -> String?
     private var artworkID: String?, artwork: String?, artworkLoading = false
@@ -447,12 +450,13 @@ final class NativeMusic {
         enabled = next
         if !next { value = ["state": "offline"]; artworkID = nil; artwork = nil }
     }
-    func setLayout(_ next: String, appleStyle: Bool = false, skipSeconds: Int? = nil) {
+    func setLayout(_ next: String, appleStyle: Bool = false, modernStyle: Bool = false, skipSeconds: Int? = nil) {
         lock.lock(); defer { lock.unlock() }
         layout = (try? validatedMusicLayout(next)) ?? "standard"
         self.appleStyle = appleMusicStyleKey(for: layout) != nil && appleStyle
+        self.modernStyle = layout == "standard" && modernStyle
         self.skipSeconds = skipSeconds
-        if !self.appleStyle { artworkID = nil; artwork = nil }
+        if !showsArtwork { artworkID = nil; artwork = nil }
     }
     func setLyricOptions(translation: Bool, phonetic: Bool) { lock.lock(); translationEnabled = translation; phoneticEnabled = phonetic; lock.unlock() }
     func isEnabled() -> Bool { lock.lock(); defer { lock.unlock() }; return enabled }
@@ -462,13 +466,14 @@ final class NativeMusic {
         var result: JSONObject = enabled && ProcessInfo.processInfo.systemUptime - received <= 8 ? value : ["state": "offline"]
         result["enabled"] = enabled; result["layout"] = layout
         result["appleStyleEnabled"] = appleStyle
+        result["modernStyleEnabled"] = modernStyle
         // 旧版控制台不会上报此能力，网页仍可显示它的进度，但不能向它发送定位指令。
         if appleStyle && result["state"] as? String == "ready" {
             result["seekSupported"] = true
             // 缺省代表关闭，拖动进度和点击歌词仍然可用。
             if let skipSeconds { result["skipSeconds"] = skipSeconds }
         }
-        if appleStyle, let id = result["trackId"] as? String, id == artworkID, id != knownArtwork {
+        if showsArtwork, let id = result["trackId"] as? String, id == artworkID, id != knownArtwork {
             result["artwork"] = artwork
         }
         result["translationEnabled"] = translationEnabled; result["phoneticEnabled"] = phoneticEnabled
@@ -498,7 +503,7 @@ final class NativeMusic {
     }
     // 持锁调度，取图在锁外执行。只保留当前歌曲一张封面，慢请求不能阻塞播放进度或覆盖新歌。
     private func updateArtwork(_ track: JSONObject, now: Date) {
-        let id = appleStyle ? track["trackId"] as? String : nil
+        let id = showsArtwork ? track["trackId"] as? String : nil
         if id != artworkID { artworkID = id; artwork = nil; retryArtworkAt = .distantPast }
         guard let id, artwork == nil, !artworkLoading, now >= retryArtworkAt else { return }
         artworkLoading = true

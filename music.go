@@ -13,6 +13,11 @@ import (
 
 var trackIDPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
+// 只根据校验过的当前样式决定是否接收、复用或请求封面。
+func musicNeedsArtwork(song Object) bool {
+	return song["enabled"] != false && (song["appleStyleEnabled"] == true || song["modernStyleEnabled"] == true)
+}
+
 func validateMusic(value any) (Object, error) {
 	input, ok := value.(map[string]any)
 	if !ok {
@@ -39,6 +44,13 @@ func validateMusic(value any) (Object, error) {
 			return nil, fail(400, "invalid_request")
 		}
 		result["appleStyleEnabled"] = (layout == "full" || layout == "priority") && flag
+	}
+	if raw, exists := input["modernStyleEnabled"]; exists {
+		flag, ok := raw.(bool)
+		if !ok {
+			return nil, fail(400, "invalid_request")
+		}
+		result["modernStyleEnabled"] = layout == "standard" && flag
 	}
 	for _, key := range []string{"enabled", "translationEnabled", "phoneticEnabled"} {
 		if raw, exists := input[key]; exists {
@@ -78,7 +90,7 @@ func validateMusic(value any) (Object, error) {
 		return nil, fail(400, "invalid_request")
 	}
 	result["trackId"] = trackID
-	// 只有当前布局启用了 Apple Music 样式才可带封面，拒绝远程链接和过大的缩略图。
+	// 标准布局的现代样式只复用封面，不额外开放定位能力。
 	if result["appleStyleEnabled"] == true && result["enabled"] != false {
 		// 新网页也会连接旧版 Mac，仅在设备明确支持时开放定位操作。
 		if raw, exists := input["seekSupported"]; exists {
@@ -103,6 +115,8 @@ func validateMusic(value any) (Object, error) {
 			}
 			result["album"] = album
 		}
+	}
+	if musicNeedsArtwork(result) {
 		if raw, exists := input["artwork"]; exists {
 			encoded, ok := raw.(string)
 			if !ok || len(encoded) > 196608 || trackID == "" {
@@ -202,7 +216,7 @@ func (m *Music) Get() Object {
 		// 断线只保留布局和开关，不继续展示或推演旧歌曲。
 		if m.snapshot != nil {
 			result["layout"] = m.snapshot["layout"]
-			for _, key := range []string{"enabled", "translationEnabled", "phoneticEnabled", "appleStyleEnabled"} {
+			for _, key := range []string{"enabled", "translationEnabled", "phoneticEnabled", "appleStyleEnabled", "modernStyleEnabled"} {
 				if value, exists := m.snapshot[key]; exists {
 					result[key] = value
 				}
