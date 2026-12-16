@@ -361,21 +361,27 @@ struct ControlView: View {
         .help("标准和音乐优先分别保存背景设置。")
     }
 
-    @ViewBuilder private var musicSkipSettings: some View {
-        Toggle("显示快退和快进按钮", isOn: Binding(get: { model.musicSkipEnabled }, set: { enabled in
-            Task { await model.setMusicSkip(enabled: enabled, seconds: model.musicSkipSeconds) }
-        }))
-        .help("音乐优先和全屏音乐共用此设置。")
-        if model.musicSkipEnabled {
-            Picker("每次跳转", selection: Binding(get: { model.musicSkipSeconds }, set: { seconds in
-                Task { await model.setMusicSkip(enabled: true, seconds: seconds) }
-            })) {
-                ForEach([5, 15, 30], id: \.self) { seconds in
-                    Text("\(seconds) 秒").tag(seconds)
+    private var musicSkipSettings: some View {
+        HStack(spacing: 12) {
+            Text("显示快退和快进按钮")
+            Spacer()
+            if model.musicSkipEnabled {
+                Picker("每次跳转", selection: Binding(get: { model.musicSkipSeconds }, set: { seconds in
+                    Task { await model.setMusicSkip(enabled: true, seconds: seconds) }
+                })) {
+                    ForEach([5, 15, 30], id: \.self) { seconds in
+                        Text("\(seconds) 秒").tag(seconds)
+                    }
                 }
+                .labelsHidden()
+                .help("每次跳转的时长。暂停时跳转会保持暂停。")
             }
-            .help("暂停时跳转会保持暂停。")
+            Toggle("显示快退和快进按钮", isOn: Binding(get: { model.musicSkipEnabled }, set: { enabled in
+                Task { await model.setMusicSkip(enabled: enabled, seconds: model.musicSkipSeconds) }
+            }))
+            .labelsHidden()
         }
+        .help("音乐优先和全屏音乐共用此设置。")
     }
 
     private var musicSettings: some View {
@@ -387,15 +393,8 @@ struct ControlView: View {
                 .fontWeight(.semibold)
                 .help("同步到公网和局域网看板。关闭后看板只显示任务，保留布局，不影响 Mac 播放。")
             }
-            Section("布局与播放") {
-                Picker("看板布局", selection: Binding(get: { model.musicLayout }, set: { layout in
-                    Task { await model.setMusicLayout(layout) }
-                })) {
-                    Text("标准").tag("standard")
-                    Text("音乐优先").tag("priority")
-                    Text("全屏音乐").tag("full")
-                }
-                .help("标准布局在任务下方显示音乐，音乐优先在上方显示。全屏时左右滑动可切换任务和音乐。")
+            Section("布局与样式") {
+                MusicLayoutPicker(model: model)
                 if model.musicLayout == "standard" {
                     Picker("音乐样式", selection: Binding(get: { model.musicModernStyleEnabled }, set: { enabled in
                         Task { await model.setModernMusicStyle(enabled) }
