@@ -383,7 +383,11 @@ for (const [layout,offset] of [['standard',280],['priority',360],['full',440]]) 
       assert.ok(!back.hidden && !forward.hidden && nodes.get('music-panel').classList['has-skip']);
       assert.equal(back['aria-label'],'快退 '+seconds+' 秒');
       assert.equal(forward['aria-label'],'快进 '+seconds+' 秒');
-      assert.equal(nodes.get('music-skip-forward-value').textContent,String(seconds));
+      for (const direction of ['back','forward']) {
+        const value = nodes.get('music-skip-'+direction+'-value');
+        assert.equal(value.textContent,String(seconds));
+        assert.equal(value.dataset.seconds,String(seconds),'换档时两侧同步更新数字的对齐样式');
+      }
       const jumping = forward.onclick();
       assert.ok(back.disabled && forward.disabled);
       await back.onclick();

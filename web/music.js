@@ -235,6 +235,7 @@ function renderSkipButtons(interactive) {
     if (button.hidden !== !seconds) button.hidden = !seconds;
     if (!seconds || seconds === displayedSkipSeconds) continue;
     value.textContent = String(seconds);
+    value.dataset.seconds = value.textContent;
     button.title = `${label} ${seconds} 秒`;
     button.setAttribute('aria-label', button.title);
   }

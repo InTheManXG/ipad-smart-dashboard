@@ -300,6 +300,8 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
 .apple-style .has-skip .music-transport #music-toggle{flex:1.4}
 .apple-style .music-skip svg{width:clamp(26px,2vw,38px);height:clamp(26px,2vw,38px);stroke-width:2;fill:none}
 .apple-style .music-skip text{fill:currentColor;stroke:none;font-size:10.5px;font-weight:750;font-variant-numeric:tabular-nums}
+/* 等宽的 1 右侧留白较多，15 的重心会偏向 5。仅这档收紧字距，并按 SVG 坐标向左上微调。 */
+.apple-style .music-skip text[data-seconds="15"]{font-variant-numeric:proportional-nums;transform:translate(-.4px,-.4px)}
 .apple-style .music-control:active:not(:disabled){background:#ffffff1f}
 .apple-style .music-control:focus-visible{outline-color:white;outline-offset:-3px}
 .apple-style #music-control-result{
