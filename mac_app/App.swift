@@ -262,7 +262,7 @@ struct ControlView: View {
             .navigationSplitViewColumnWidth(170)
             .disabled(model.busy)
         } detail: {
-            VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: section == "音乐" ? 12 : 20) {
                 HStack {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(section == "服务" ? "服务管理" : section == "连接" ? "连接与配对" : section == "控制台" ? "快捷控制台" : section == "音乐" ? "音乐同步" : section == "关于" ? "关于" : "中转站 Key")
@@ -396,13 +396,7 @@ struct ControlView: View {
             Section("布局与样式") {
                 MusicLayoutPicker(model: model)
                 if model.musicLayout == "standard" {
-                    Picker("音乐样式", selection: Binding(get: { model.musicModernStyleEnabled }, set: { enabled in
-                        Task { await model.setModernMusicStyle(enabled) }
-                    })) {
-                        Text("简洁").tag(false)
-                        Text("现代").tag(true)
-                    }
-                    .help("现代样式左侧显示封面和播放控制，右侧显示歌词。")
+                    MusicStylePicker(model: model)
                     if model.musicModernStyleEnabled { musicBackgroundSettings(for: "standard") }
                 }
                 if model.musicLayout == "full" || model.musicLayout == "priority" {

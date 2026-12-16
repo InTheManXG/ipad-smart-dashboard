@@ -18,17 +18,56 @@ struct MusicLayoutPicker: View {
     }
 
     private func option(_ layout: String, _ title: String, _ hint: String, cover: Bool, background: Bool) -> some View {
-        let selected = model.musicLayout == layout
+        MusicPreviewButton(title: title, hint: hint, selected: model.musicLayout == layout) {
+            Task { await model.setMusicLayout(layout) }
+        } preview: {
+            MusicLayoutPreview(layout: layout, cover: cover, colored: cover && background,
+                               skip: model.musicSkipEnabled, translation: model.musicTranslationEnabled,
+                               phonetic: model.musicPhoneticEnabled)
+        }
+    }
+}
+
+struct MusicStylePicker: View {
+    @ObservedObject var model: ControlModel
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Text("音乐样式").fixedSize()
+            Spacer(minLength: 0)
+            option("简洁", "歌词居中，播放控制分列两侧", modern: false)
+            option("现代", "左侧显示封面和播放控制，右侧显示歌词", modern: true)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func option(_ title: String, _ hint: String, modern: Bool) -> some View {
+        MusicPreviewButton(title: title, hint: hint, selected: model.musicModernStyleEnabled == modern) {
+            Task { await model.setModernMusicStyle(modern) }
+        } preview: {
+            MusicLayoutPreview(layout: "standard", cover: modern, colored: modern && model.musicModernBackgroundEnabled,
+                               skip: false, translation: model.musicTranslationEnabled,
+                               phonetic: model.musicPhoneticEnabled, playerOnly: true)
+        }
+        .frame(maxWidth: 240)
+    }
+}
+
+private struct MusicPreviewButton<Preview: View>: View {
+    let title: String
+    let hint: String
+    let selected: Bool
+    let action: () -> Void
+    @ViewBuilder let preview: () -> Preview
+
+    var body: some View {
         let outline = RoundedRectangle(cornerRadius: 9, style: .continuous)
         return Button {
             guard !selected else { return }
-            Task { await model.setMusicLayout(layout) }
+            action()
         } label: {
             VStack(spacing: 7) {
-                MusicLayoutPreview(layout: layout, cover: cover, colored: cover && background,
-                                   skip: model.musicSkipEnabled, translation: model.musicTranslationEnabled,
-                                   phonetic: model.musicPhoneticEnabled)
-                    .aspectRatio(1.6, contentMode: .fit)
+                preview()
                     .frame(maxWidth: 240)
                     .clipShape(outline)
                     .overlay(outline.strokeBorder(selected ? Color.accentColor : .primary.opacity(0.16),
@@ -56,11 +95,16 @@ private struct MusicLayoutPreview: View {
     let skip: Bool
     let translation: Bool
     let phonetic: Bool
+    var playerOnly = false
+
+    private static let standardPlayer = CGRect(x: 6, y: 98, width: 228, height: 46)
 
     var body: some View {
+        // 两组预览共用同一套绘制坐标。样式选择只放大标准布局的播放器，便于比较封面和歌词位置。
+        let viewport = playerOnly ? Self.standardPlayer : CGRect(x: 0, y: 0, width: 240, height: 150)
         Canvas { context, size in
-            // 统一用 240 × 150 的坐标系，避免窗口缩放时控件和歌词相互挤压。
-            context.scaleBy(x: size.width / 240, y: size.height / 150)
+            context.scaleBy(x: size.width / viewport.width, y: size.height / viewport.height)
+            context.translateBy(x: -viewport.minX, y: -viewport.minY)
             let standard = layout == "standard", full = layout == "full"
             let dark = Color(white: 0.16)
             let ink = colored ? Color.white : dark
@@ -86,7 +130,7 @@ private struct MusicLayoutPreview: View {
                 block(x, y, width * 0.43, 2, ink.opacity(0.85))
             }
 
-            if !full {
+            if !full && !playerOnly {
                 block(0, 0, 240, 150, paper)
                 block(9, 5, 12, 12, .blue, radius: 3)
                 symbol("display", 15, 11, 9, .white)
@@ -110,7 +154,7 @@ private struct MusicLayoutPreview: View {
 
             // 标准布局的播放栏在底部。音乐优先按约 2:1 分配音乐和任务，全屏页仅保留任务灯。
             let panel = full ? CGRect(x: 0, y: 0, width: 240, height: 150)
-                : standard ? CGRect(x: 6, y: 98, width: 228, height: 46)
+                : standard ? Self.standardPlayer
                 : CGRect(x: 6, y: 22, width: 228, height: 81)
             let tint = Gradient(colors: [Color(red: 0.52, green: 0.27, blue: 0.39), .indigo, Color(red: 0.09, green: 0.14, blue: 0.32)])
             context.fill(Path(roundedRect: panel, cornerRadius: full ? 0 : 5), with: colored
@@ -166,6 +210,7 @@ private struct MusicLayoutPreview: View {
             let next = max(line + gap, detailY + font * 0.24)
             if next < panel.maxY - 5 { label("听见夏天的声音", center, next, font * 0.75, ink.opacity(0.42)) }
         }
+        .aspectRatio(viewport.width / viewport.height, contentMode: .fit)
         .accessibilityHidden(true)
     }
 }
