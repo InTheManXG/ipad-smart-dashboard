@@ -1092,6 +1092,57 @@ import Darwin
         try check(afterKick.authorized(repaired, now: 2077) && !afterKick.authorized(firstWeb, now: 2077), "重新配对只授予新令牌权限")
         try check(try reopened.list(now: 2001 + 31 * 86400).isEmpty, "列表清理过期网页")
         do {
+            // QQ 音乐在 33 秒暂停，系统仍保留 29 秒时的进度，估算值却在继续增长。
+            let player = NativeMusic(lookupLyrics: { _ in [] }, lookupArtwork: { _, _ in nil })
+            player.setLayout("full", appleStyle: true)
+            var mediaInfo: JSONObject = ["bundleIdentifier": "com.tencent.QQMusicMac", "title": "测试曲",
+                "duration": 210, "playing": true, "playbackRate": 1, "elapsedTime": 29, "elapsedTimeNow": 33]
+            func read() throws -> JSONObject { try playerSnapshot(jsonData(mediaInfo)) }
+            let song = try read(), id = song["trackId"] as! String
+            player.update(song)
+            let pollStarted = ProcessInfo.processInfo.systemUptime
+            let paused = player.control(["action": "pause", "trackId": id], read: read) { args in
+                try check(args == ["send", "1"], "暂停只发送暂停指令")
+                mediaInfo["playing"] = false
+                mediaInfo["elapsedTimeNow"] = 33.2
+                // 常驻采集可能先于控制回读收到暂停。
+                player.update(try read())
+            }
+            let reply = paused["snapshot"] as? JSONObject
+            try check(paused["ok"] as? Bool == true && reply?["playing"] as? Bool == false &&
+                      number(reply?["position"]) == 33, "QQ 音乐暂停回执保留发令前的进度，不回退到 29 秒")
+            player.update(song, pollStarted: pollStarted)
+            try check(player.snapshot()["playing"] as? Bool == false, "发令前在途的播放轮询不能覆盖已确认的暂停")
+            for estimate in [35, 91, 244] {
+                mediaInfo["elapsedTimeNow"] = estimate
+                player.update(try read())
+                try check(number(player.publication(requestedArtwork: nil)["position"]) == 33, "后续采集和中继心跳保持暂停点")
+            }
+            let seek = player.control(["action": "seek", "trackId": id, "position": 29], read: read) { args in
+                try check(args == ["seek", "29000000"], "主动回拖到旧进度只发送一次定位")
+            }
+            player.update(try read())
+            try check(seek["ok"] as? Bool == true && number(player.snapshot()["position"]) == 29, "主动定位到原始值也要解除暂停点锁定")
+            mediaInfo["elapsedTime"] = 12
+            player.update(try read())
+            try check(number(player.snapshot()["position"]) == 12, "暂停期间跟随播放器拖动")
+            mediaInfo["playing"] = true
+            mediaInfo["elapsedTimeNow"] = 14.25
+            player.update(try read())
+            try check((14.25..<15).contains(number(player.snapshot()["position"]) ?? 0), "恢复播放跟随新进度")
+            mediaInfo["playing"] = false
+            player.update(try read())
+            try check((14.25..<15).contains(number(player.snapshot()["position"]) ?? 0), "从播放器暂停也不回退")
+            mediaInfo["elapsedTime"] = 8
+            player.update(try read())
+            try check(number(player.snapshot()["position"]) == 8, "直接在播放器回拖会解除暂停点锁定")
+            player.update(song)
+            mediaInfo["title"] = "另一首"
+            mediaInfo["elapsedTime"] = 12
+            player.update(try read())
+            try check(number(player.snapshot()["position"]) == 12, "切歌后不沿用旧暂停点")
+        }
+        do {
             // 用可回读的媒体夹具验证定位命令，测试不能跳动用户正在听的歌曲。
             let player = NativeMusic(lookupLyrics: { _ in [] }, lookupArtwork: { _, _ in nil })
             let id = String(repeating: "a", count: 64)

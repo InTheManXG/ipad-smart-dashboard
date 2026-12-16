@@ -314,7 +314,7 @@ func playerSnapshot(_ data: Data) throws -> JSONObject {
     guard let source = sources[bundle] else { return ["state": "idle"] }
     let playing = player["playing"] as? Bool == true
     let elapsed = number(player["elapsedTime"]), estimated = number(player["elapsedTimeNow"])
-    // QQ 音乐暂停后仍可能上报 1 倍速，估算值会继续增长。每次读取原始进度也能跟随暂停时的拖动。
+    // QQ 音乐暂停后仍可能上报 1 倍速。保留原始进度用于识别拖动，暂停点由连续采样确定。
     let position = source == "QQ 音乐" && !playing ? elapsed ?? estimated : estimated ?? elapsed
     guard let duration = number(player["duration"]), let position else { return ["state": "unavailable"] }
     let title = player["title"] as? String ?? "", artist = player["artist"] as? String ?? "", album = player["album"] as? String ?? ""
@@ -427,6 +427,7 @@ final class NativeMusic {
     private let lookupLyrics: (JSONObject) throws -> [JSONObject]
     private let appleCache: URL
     private var value: JSONObject = ["state": "offline"], received = 0.0, enabled = true
+    private var qqPausePosition: Double?
     private var layout = "standard"
     private var appleStyle = false
     private var modernStyle = false
@@ -453,7 +454,7 @@ final class NativeMusic {
     func setEnabled(_ next: Bool) {
         lock.lock(); defer { lock.unlock() }
         enabled = next
-        if !next { value = ["state": "offline"]; artworkID = nil; artwork = nil }
+        if !next { value = ["state": "offline"]; qqPausePosition = nil; artworkID = nil; artwork = nil }
     }
     func setLayout(_ next: String, appleStyle: Bool = false, modernStyle: Bool = false, backgroundEnabled: Bool = false, skipSeconds: Int? = nil) {
         lock.lock(); defer { lock.unlock() }
@@ -485,8 +486,12 @@ final class NativeMusic {
             result["artwork"] = artwork
         }
         result["translationEnabled"] = translationEnabled; result["phoneticEnabled"] = phoneticEnabled
-        if result["state"] as? String == "ready", result["playing"] as? Bool == true {
-            result["position"] = min(number(result["duration"]) ?? 0, (number(result["position"]) ?? 0) + ProcessInfo.processInfo.systemUptime - received)
+        if result["state"] as? String == "ready" {
+            if result["playing"] as? Bool == true {
+                result["position"] = min(number(result["duration"]) ?? 0, (number(result["position"]) ?? 0) + ProcessInfo.processInfo.systemUptime - received)
+            } else if let qqPausePosition {
+                result["position"] = qqPausePosition
+            }
         }
         return result
     }
@@ -523,9 +528,29 @@ final class NativeMusic {
             if self.artworkID == id { self.artwork = image }
         }
     }
-    func update(_ track: JSONObject, now: Date = Date()) {
+    func update(_ track: JSONObject, now: Date = Date(), pollStarted: Double? = nil,
+                pausePosition: Double? = nil, didSeek: Bool = false) {
         lock.lock(); defer { lock.unlock() }
+        // 控制回读和轮询可能并发，丢弃确认暂停或定位前就已发出的旧轮询。
         guard enabled else { return }
+        if let pollStarted, pollStarted < received { return }
+        let uptime = ProcessInfo.processInfo.systemUptime
+        // QQ 音乐暂停时的原始进度可能仍是几秒前的值。仅覆盖对外显示，保留原值以识别后续拖动。
+        if track["source"] as? String == "QQ 音乐", track["playing"] as? Bool == false,
+           let id = track["trackId"] as? String, !didSeek {
+            if let pausePosition {
+                qqPausePosition = pausePosition
+            } else if value["trackId"] as? String != id || uptime - received > 8 {
+                qqPausePosition = nil
+            } else if value["playing"] as? Bool == true, let previous = number(value["position"]) {
+                // 直接在播放器暂停时，沿用最后一次播放采样推算到本轮的进度。
+                qqPausePosition = min(number(track["duration"]) ?? previous, previous + (uptime - received))
+            } else if number(track["position"]) != number(value["position"]) {
+                qqPausePosition = nil
+            }
+        } else {
+            qqPausePosition = nil
+        }
         updateArtwork(track, now: now)
         var next = track
         if let id = track["trackId"] as? String {
@@ -545,7 +570,7 @@ final class NativeMusic {
                 }
             }
         }
-        value = next; received = ProcessInfo.processInfo.systemUptime
+        value = next; received = uptime
     }
     func control(_ command: JSONObject, started: Double = ProcessInfo.processInfo.systemUptime,
                  read: () throws -> JSONObject = readPlayer,
@@ -592,13 +617,14 @@ final class NativeMusic {
                     let elapsed = playing ? ProcessInfo.processInfo.systemUptime - sent : 0
                     if current["playing"] as? Bool == playing, let actual = number(current["position"]),
                        actual >= target - 0.5, actual <= target + elapsed + 0.5 {
-                        update(current); success = true; break
+                        update(current, didSeek: true); success = true; break
                     }
                 } else if current["state"] as? String == "ready" &&
                     ((["previous", "next"].contains(action) && !same) || (same &&
                     ((action == "play" && current["playing"] as? Bool == true) || (action == "pause" && current["playing"] as? Bool == false) ||
                     (action == "replay" && current["playing"] as? Bool == true && (number(current["position"]) ?? 100) < 3)))) {
-                    update(current); success = true; break
+                    let pausePosition = action == "pause" && before["playing"] as? Bool == true ? number(before["position"]) : nil
+                    update(current, pausePosition: pausePosition); success = true; break
                 }
                 Thread.sleep(forTimeInterval: 0.1)
             }
@@ -612,7 +638,7 @@ final class NativeMusic {
             let start = ProcessInfo.processInfo.systemUptime
             // 常驻线程不会自动逐轮排空，媒体查询的临时对象必须在本轮结束时释放。
             autoreleasepool {
-                if isEnabled() { update((try? readPlayer()) ?? ["state": "unavailable"]) }
+                if isEnabled() { update((try? readPlayer()) ?? ["state": "unavailable"], pollStarted: start) }
             }
             Thread.sleep(forTimeInterval: max(0, 0.25 - (ProcessInfo.processInfo.systemUptime - start)))
         }
