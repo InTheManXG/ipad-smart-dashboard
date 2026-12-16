@@ -616,6 +616,10 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
 }
 .plain-background #music-backdrop,.modern-style.plain-background::before{display:none}
 .plain-background #music-cover{box-shadow:0 3px 12px #16192515,0 1px 3px #1619250d}
+/* 白底上的浅色封面容易丢失轮廓。用零偏移外描边沿用原圆角，不挤占图片尺寸或改变占位图标。 */
+.plain-background #music-cover[data-fallback="false"]{
+  box-shadow:0 0 0 1px rgb(22 25 37 / 13%),0 2px 4px rgb(22 25 37 / 5%),0 6px 16px rgb(22 25 37 / 7%)
+}
 .plain-background #music-cover[data-fallback="true"]{background:var(--bg)}
 .plain-background #music-progress{--muted:var(--ink)}
 .plain-background #music-seek[data-dragging]::after{background:var(--ink)}
