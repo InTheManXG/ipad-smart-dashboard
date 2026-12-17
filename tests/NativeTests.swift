@@ -1115,6 +1115,59 @@ import Darwin
         try check(afterKick.authorized(repaired, now: 2077) && !afterKick.authorized(firstWeb, now: 2077), "重新配对只授予新令牌权限")
         try check(try reopened.list(now: 2001 + 31 * 86400).isEmpty, "列表清理过期网页")
         do {
+            // Apple Music 会在同一首歌内交替上报毫秒时长和更高精度的时长。
+            let player = NativeMusic(appleCache: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString),
+                lookupLyrics: { _ in [["time": 0.0, "text": "当前歌词"]] }, lookupArtwork: { _, _ in nil })
+            player.setLayout("full", appleStyle: true)
+            var info: JSONObject = ["bundleIdentifier": "com.apple.Music", "title": "测试曲", "artist": "甲",
+                "album": "专辑", "duration": 214.533, "playing": false, "elapsedTime": 183.25]
+            func sample(_ changes: JSONObject = [:]) throws -> JSONObject {
+                try playerSnapshot(jsonData(info.merging(changes) { _, new in new }))
+            }
+            let initial = try sample(), id = initial["trackId"] as! String, start = Date()
+            let deadline = Date().addingTimeInterval(2)
+            repeat {
+                player.update(initial, now: start)
+                if player.snapshot()["lyricsState"] as? String == "ready" { break }
+                Thread.sleep(forTimeInterval: 0.002)
+            } while Date() < deadline
+            func hasLyrics() -> Bool {
+                let view = player.snapshot()
+                return view["trackId"] as? String == id && view["lyricsState"] as? String == "ready" &&
+                    (view["lines"] as? [JSONObject])?.first?["text"] as? String == "当前歌词"
+            }
+            try check(hasLyrics(), "测试曲已显示歌词")
+            for duration in [214.53333333333333, 214.533, 214.543] {
+                player.update(try sample(["duration": duration]))
+                try check(hasLyrics() && number(player.snapshot()["duration"]) == duration, "时长浮动不清空歌词，保留原始时长")
+            }
+            player.update(try sample(["duration": 214.544]))
+            try check(!hasLyrics(), "时长容差以最初的读数为准，不能逐次累积")
+            player.update(initial)
+            let gap = try sample(["artist": "", "album": "", "duration": 214.53333333333333, "elapsedTime": 183.75])
+            for offset in [0.0, 0.99] {
+                player.update(gap, now: start.addingTimeInterval(offset))
+                let view = player.snapshot()
+                try check(hasLyrics() && view["artist"] as? String == "甲" && view["album"] as? String == "专辑" &&
+                          number(view["position"]) == 183.75, "短暂缺失署名时保留歌词并更新进度")
+            }
+            player.update(gap, now: start.addingTimeInterval(1))
+            try check(!hasLyrics(), "持续缺失满一秒后不再沿用旧署名")
+            for change: JSONObject in [["artist": "乙"], ["album": "现场版"], ["title": "新曲", "artist": ""],
+                                       ["bundleIdentifier": "com.spotify.client"], ["artist": "", "elapsedTime": 0.0]] {
+                player.update(initial)
+                player.update(try sample(change))
+                try check(!hasLyrics(), "明确切歌或署名缺失且进度重置，立即移除原曲歌词")
+            }
+            player.update(initial)
+            info["duration"] = 214.53333333333333
+            let seek = player.control(["action": "seekPlay", "trackId": id, "position": 12.5], read: { try sample() }) { command in
+                if command == ["seek", "12500000"] { info["elapsedTime"] = 12.5 }
+                if command == ["send", "0"] { info["playing"] = true }
+            }
+            try check(seek["ok"] as? Bool == true && hasLyrics(), "控制前、定位后和恢复播放回读使用同一曲目标识")
+        }
+        do {
             // QQ 音乐在 33 秒暂停，系统仍保留 29 秒时的进度，估算值却在继续增长。
             let player = NativeMusic(lookupLyrics: { _ in [] }, lookupArtwork: { _, _ in nil })
             player.setLayout("full", appleStyle: true)

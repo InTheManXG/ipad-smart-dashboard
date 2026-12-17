@@ -427,6 +427,8 @@ final class NativeMusic {
     private let lookupLyrics: (JSONObject) throws -> [JSONObject]
     private let appleCache: URL
     private var value: JSONObject = ["state": "offline"], received = 0.0, enabled = true
+    private var initialDuration: Double?
+    private var incompleteSince: Date?
     private var qqPausePosition: Double?
     private var layout = "standard"
     private var appleStyle = false
@@ -528,13 +530,46 @@ final class NativeMusic {
             if self.artworkID == id { self.artwork = image }
         }
     }
-    func update(_ track: JSONObject, now: Date = Date(), pollStarted: Double? = nil,
+    // 持锁核对当前歌曲。Apple Music 会在毫秒和更高精度间切换，容差始终相对首次读数，
+    // 只复用标识和短暂缺失的署名，不修改实际时长、进度和播放状态。
+    private func resolveTrack(_ sample: JSONObject, now: Date) -> (track: JSONObject, incomplete: Bool) {
+        guard let id = value["trackId"] as? String, sample["trackId"] as? String != id,
+              sample["state"] as? String == "ready", ProcessInfo.processInfo.systemUptime - received <= 8,
+              let source = sample["source"] as? String, source == value["source"] as? String,
+              let title = sample["title"] as? String, !title.isEmpty, title == value["title"] as? String,
+              let initialDuration, let duration = number(sample["duration"]),
+              abs(duration - initialDuration) <= 0.010 + max(duration.ulp, initialDuration.ulp) else { return (sample, false) }
+        var track = sample, incomplete = false
+        for key in ["artist", "album"] {
+            let current = sample[key] as? String ?? "", previous = value[key] as? String ?? ""
+            if current == previous { continue }
+            // 非空字段冲突或进度跳变可能是同名的另一首歌，不能套用上一首的歌词。
+            guard current.isEmpty, now.timeIntervalSince(incompleteSince ?? now) < 1,
+                  let position = number(sample["position"]), let last = number(value["position"]),
+                  abs(position - last) <= 1 else { return (sample, false) }
+            track[key] = previous
+            incomplete = true
+        }
+        track["trackId"] = id
+        return (track, incomplete)
+    }
+    // 控制前和回读时使用同一判定，只有采纳样本时才推进缺失计时。
+    private func matchesTrack(_ sample: JSONObject, _ id: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return resolveTrack(sample, now: Date()).track["trackId"] as? String == id
+    }
+    func update(_ sample: JSONObject, now: Date = Date(), pollStarted: Double? = nil,
                 pausePosition: Double? = nil, didSeek: Bool = false) {
         lock.lock(); defer { lock.unlock() }
         // 控制回读和轮询可能并发，丢弃确认暂停或定位前就已发出的旧轮询。
         guard enabled else { return }
         if let pollStarted, pollStarted < received { return }
         let uptime = ProcessInfo.processInfo.systemUptime
+        let (track, incomplete) = resolveTrack(sample, now: now)
+        if track["trackId"] as? String != value["trackId"] as? String {
+            initialDuration = number(track["duration"])
+        }
+        incompleteSince = incomplete ? (incompleteSince ?? now) : nil
         // QQ 音乐暂停时的原始进度可能仍是几秒前的值。仅覆盖对外显示，保留原值以识别后续拖动。
         if track["source"] as? String == "QQ 音乐", track["playing"] as? Bool == false,
            let id = track["trackId"] as? String, !didSeek {
@@ -583,7 +618,7 @@ final class NativeMusic {
         let seek = action == "seek" || action == "seekPlay"
         guard seek || ["previous", "next", "play", "pause", "replay"].contains(action), track.count == 64,
               seconds > 0 && seconds <= 8, isEnabled(), ProcessInfo.processInfo.systemUptime < deadline,
-              let before = try? read(), before["trackId"] as? String == track,
+              let before = try? read(), matchesTrack(before, track),
               ProcessInfo.processInfo.systemUptime < deadline else { return ["ok": false, "error": "unavailable"] }
         var success = false
         do {
@@ -601,7 +636,7 @@ final class NativeMusic {
             }
             // 点歌词要从该句开始播放；单独拖进度不改变暂停状态。第二条媒体指令前重新核对曲目。
             if action == "replay" || (action == "seekPlay" && before["playing"] as? Bool != true) {
-                guard (try read())["trackId"] as? String == track, ProcessInfo.processInfo.systemUptime < deadline else { throw ControlError("歌曲已切换") }
+                guard matchesTrack(try read(), track), ProcessInfo.processInfo.systemUptime < deadline else { throw ControlError("歌曲已切换") }
                 try send(["send", "0"])
             }
             let sent = ProcessInfo.processInfo.systemUptime
@@ -609,7 +644,7 @@ final class NativeMusic {
             // 只延长定位回读，命中就返回，不重发指令，也不超过中继的有效期。
             let until = min(deadline, sent + (seek ? 5 : 2))
             while ProcessInfo.processInfo.systemUptime < until {
-                let current = try read(), same = current["trackId"] as? String == track
+                let current = try read(), same = matchesTrack(current, track)
                 if seek, let target {
                     guard same else { break }
                     let playing = action == "seekPlay" || before["playing"] as? Bool == true

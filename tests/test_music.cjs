@@ -346,6 +346,81 @@ for (const [layout,offset] of [['standard',280],['priority',360],['full',440]]) 
   let now = 1000;
   context.performance.now = () => now;
   context.localStorage.getItem = () => 'test-only';
+  // Apple Music 对同一首歌给出过两种时长精度。重新查词时不能清空正在浏览的歌词。
+  {
+    const current = {...song,source:'Apple Music',duration:214.533,position:2,controlAllowed:true,appleStyleEnabled:true,seekSupported:true};
+    const missing = {...current,position:5,lyricsState:'missing',lines:[]};
+    const next = {...current,trackId:'b'.repeat(64),title:'另一首',lines:[{time:1,text:'另一首的歌词'}]};
+    const viewport = nodes.get('lyric-viewport');
+    let response, finish;
+    context.fetch = async url => url.endsWith('/control') ? new Promise(resolve=>{finish=resolve;}) : {ok:true,json:async()=>response};
+    async function poll(value) { response = value; await context.refreshMusic(); }
+    await poll(current);
+    const firstLine = track.children[1];
+    viewport.scrollTop = 360; viewport.onscroll();
+    const precise = {...current,duration:214.53333333333333};
+    await poll(precise);
+    assert.equal(track.children[1],firstLine,'时长精度变化不重建歌词');
+    assert.equal(nodes.get('music-progress').max,precise.duration,'进度条仍使用真实时长');
+    for (const lyricsState of ['loading','missing','error','ready']) {
+      await poll({...missing,lyricsState});
+      assert.equal(track.children[1],firstLine,'同曲查词未得到有效结果时复用歌词');
+      assert.equal(track.children[2].className,'lyric-line active','保留歌词时仍跟随新进度');
+      assert.equal(viewport.scrollTop,360,'查词不打断手动浏览');
+    }
+    await poll({...current,lines:[{time:0,text:' '}]});
+    assert.equal(track.children[1],firstLine,'只有空白占位行不算有效歌词');
+    const updated = {...current,lines:[{time:1,text:'更新后的歌词'}]};
+    await poll(updated);
+    assert.equal(track.children[1].textContent,'更新后的歌词');
+    const pause = context.controlMusic('pause');
+    finish({ok:true,json:async()=>({ok:true,snapshot:{...missing,playing:false}})});
+    await pause;
+    assert.equal(nodes.get('music-toggle').dataset.playing,'false');
+    assert.equal(track.children[1].textContent,'更新后的歌词','暂停回执缺歌词仍保留新版本');
+    for (const boundary of [next,{state:'offline',enabled:true},{state:'idle',enabled:true}]) {
+      await poll(current);
+      await poll(boundary);
+      await poll(missing);
+      assert.equal(track.children[0].textContent,'暂无匹配的时间轴歌词','切歌、断线或停止后不能跨曲复用');
+    }
+    await poll({...current,trackId:''});
+    await poll({...missing,trackId:''});
+    assert.equal(track.children[0].textContent,'暂无匹配的时间轴歌词','缺少曲目标识不能认作同曲');
+
+    // 控制结果在较新的轮询之后才返回，不能把新歌、歌词或播放状态改回去。
+    async function delayed(action, newer, older, position) {
+      await poll(current);
+      const command = context.controlMusic(action,position);
+      await poll(newer);
+      finish({ok:true,json:async()=>({ok:true,snapshot:older})});
+      await command;
+    }
+    await delayed('next',next,{...next,position:0,lyricsState:'missing',lines:[]});
+    assert.equal(track.children[1].textContent,'另一首的歌词');
+    assert.equal(nodes.get('music-progress').value,next.position,'迟到切歌回执不能回退进度');
+    await delayed('pause',next,{...current,playing:false});
+    assert.equal(nodes.get('music-title').textContent,next.title,'迟到暂停回执不能恢复旧歌');
+    await delayed('pause',{...updated,playing:false,position:7},{...current,playing:false});
+    assert.equal(track.children[1].textContent,'更新后的歌词','较旧的非空歌词也不能回滚');
+    assert.equal(nodes.get('music-progress').value,7);
+    await delayed('pause',updated,{...current,playing:false,position:4});
+    assert.equal(track.children[1].textContent,'更新后的歌词');
+    assert.equal(nodes.get('music-toggle').dataset.playing,'false','轮询仍在播放时立即确认暂停');
+    assert.equal(nodes.get('music-progress').value,4);
+    await delayed('next',updated,next);
+    assert.equal(nodes.get('music-title').textContent,next.title,'轮询仍在原曲时立即确认切歌');
+    for (const action of ['seek','seekPlay','replay']) {
+      const target = action === 'replay' ? 0 : 60;
+      await delayed(action,{...updated,position:target+2},{...current,position:target},action === 'replay' ? undefined : target);
+      assert.equal(track.children[1].textContent,'更新后的歌词');
+      assert.equal(nodes.get('music-progress').value,target+2,'定位和重播回执晚到时不倒退');
+    }
+    await delayed('pause',{...current,controlAllowed:false},{...current,playing:false});
+    assert.equal(nodes.get('music-control-result').textContent,permissionMessage,'回执不能覆盖撤权提示');
+    await delayed('pause',{state:'offline',enabled:true},{...current,playing:false});
+    assert.equal(nodes.get('music-title').textContent,'等待音乐连接','回执不能恢复已断线的歌曲');
+  }
   // 屏幕每秒收到新快照。浏览歌词、预览进度和服务端确认分别处理，互不覆盖。
   {
     const viewport = nodes.get('lyric-viewport'), bar = nodes.get('music-seek');

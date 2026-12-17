@@ -85,6 +85,17 @@ function renderArtwork(snapshot, frame) {
   show(src, valid);
 }
 
+function keepCurrentLyrics(next) {
+  // 只沿用同一首歌的有效时间轴。进度、权限与布局仍然取自这次快照。
+  const previous = musicSnapshot;
+  const hasLyrics = song => song.lyricsState === 'ready' && song.lines?.some(line => line.text.trim());
+  if (next.state === 'ready' && previous?.state === 'ready' && /^[a-f0-9]{64}$/.test(next.trackId) &&
+      next.trackId === previous.trackId && !hasLyrics(next) && hasLyrics(previous)) {
+    return {...next, lyricsState:'ready', lines:previous.lines};
+  }
+  return next;
+}
+
 function lyricFrame(snapshot, elapsed, preview) {
   if (!snapshot || elapsed > 8 || snapshot.state === 'offline') return {title:'等待音乐连接', artist:'Mac 上的音乐同步暂未连接', state:'未连接', current:'♪'};
   if (snapshot.state === 'idle') return {title:'等待音乐响起', artist:'在 Mac 上播放音乐，歌词会出现在这里', state:'未播放', current:'♪'};
@@ -139,7 +150,8 @@ function renderLyrics(snapshot, frame, interactive = false) {
   const timed = Number.isInteger(frame.index);
   let key = lyricKey;
   if (snapshot !== renderedSnapshot || !timed) {
-    key = timed ? JSON.stringify([snapshot.trackId, snapshot.title, snapshot.artist, snapshot.source, snapshot.duration, snapshot.lines,
+    // 时长精度变化不能打断手动浏览。旧版没有曲目标识时才使用时长辅助区分。
+    key = timed ? JSON.stringify([snapshot.trackId || snapshot.duration, snapshot.title, snapshot.artist, snapshot.source, snapshot.lines,
       snapshot.translationEnabled === true, snapshot.phoneticEnabled === true]) : frame.current;
   }
   const changed = key !== lyricKey;
@@ -324,7 +336,7 @@ async function controlMusic(action, position) {
   if (musicControlBusy || !musicSnapshot?.trackId || (performance.now() - musicReceived) / 1000 > 8) return;
   const token = localStorage.getItem('pairing-token');
   if (!token) return;
-  const trackId = musicSnapshot.trackId;
+  const before = musicSnapshot, trackId = before.trackId;
   if (action === 'seek' || action === 'seekPlay') {
     if (seekBar.hidden || !Number.isFinite(position) || position < 0 || position >= musicSnapshot.duration) return;
     stopBrowsing();
@@ -352,9 +364,23 @@ async function controlMusic(action, position) {
     if (result.ok !== true) throw new Error('unconfirmed');
     musicNode('music-control-result').textContent = '';
     if (result.snapshot) {
+      let next = result.snapshot;
+      if (musicSnapshot !== before) {
+        // 操作期间已收到轮询。切歌、掉线或撤权后，迟到的回执不能恢复原曲。
+        if (!musicControlAllowed || musicSnapshot?.state !== 'ready' || musicSnapshot.trackId !== trackId) return;
+        if (action === 'pause' || action === 'play') {
+          if (musicSnapshot.playing === next.playing) return;
+          // 轮询仍在操作前的状态，只接收确认的播放变化，避免覆盖刚更新的歌词。
+          next = {...musicSnapshot, playing:next.playing, position:next.position};
+        } else if (position !== undefined || action === 'replay') {
+          // 定位可能向前也可能向后，无法按进度判断先后，只读确认一次。
+          await refreshMusic();
+          return;
+        }
+      }
       // 回执已经包含真实状态；旧轮询晚到时不能把暂停按钮和进度改回去。
       musicRevision++;
-      musicSnapshot = result.snapshot;
+      musicSnapshot = keepCurrentLyrics(next);
       musicReceived = performance.now();
     } else await refreshMusic();
   } catch (error) {
@@ -509,7 +535,7 @@ async function refreshMusic() {
     const snapshot = await response.json();
     if (revision !== musicRevision) return;
     musicControlAllowed = snapshot.controlAllowed === true;
-    musicSnapshot = snapshot;
+    musicSnapshot = keepCurrentLyrics(snapshot);
     const received = performance.now();
     // 服务器进度在响应发出前计算；用半个往返耗时估计回程延迟，不依赖设备时钟一致。
     musicReceived = musicSnapshot.state === 'ready' && musicSnapshot.playing ? (started + received) / 2 : received;
