@@ -41,7 +41,9 @@ func nativeDispatch(_ value: JSONObject) throws -> JSONObject {
     }
     if action == "status" {
         let skip = configuredMusicSkip(config)
+        let features = configuredDashboardFeatures(config)
         var status: JSONObject = ["musicEnabled": config["musicEnabled"] as? Bool ?? true, "musicLayout": configuredMusicLayout(config), "publicURL": publicAddress(config), "dashboard": "已停止", "music": "已停止", "musicLogin": config["musicLogin"] as? Bool ?? true,
+                                  "consoleEnabled": features.console, "relayKeysEnabled": features.relayKeys,
                                   "musicModernStyleEnabled": configuredModernMusicStyle(config),
                                   "musicModernBackgroundEnabled": configuredMusicBackground(config, for: "standard"),
                                   "musicAppleStyleEnabled": configuredAppleMusicStyle(config, for: "full"),
@@ -160,6 +162,9 @@ func nativeDispatch(_ value: JSONObject) throws -> JSONObject {
     if ["key-save", "key-delete"].contains(action) {
         var body = value; body["action"] = action == "key-save" ? "save" : "delete"
         _ = try managedKeys(body)
+    } else if action == "dashboard-features" {
+        try updateDashboardFeatures(&config, value)
+        try writeJSON(config, NativePaths.config); try installService(start: true)
     } else if ["music-changes", "music-layout", "music-lyrics", "music-skip", "music-start", "music-stop"].contains(action) {
         // 保留单条音乐接口。连续点击只需写入一次配置、等待一次服务心跳。
         let changes = action == "music-changes" ? (value["changes"] as? [JSONObject] ?? []) : [value]

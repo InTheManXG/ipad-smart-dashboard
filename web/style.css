@@ -107,6 +107,7 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
 .pages::-webkit-scrollbar{display:none}
 /* 首页左右外边距保留 8px，卡片内部保留原有留白。 */
 .dashboard-page{flex:0 0 100%;width:100%;min-width:0;height:100%;min-height:0;overflow-y:auto;overscroll-behavior-y:contain;scroll-snap-align:start;padding:env(safe-area-inset-top) 8px env(safe-area-inset-bottom)}
+.dashboard-page[hidden]{display:none}
 /* 操作页加宽侧边留白，显式左右属性兼容旧版 iPad Safari。 */
 .console-page,.company-page{padding-left:16px;padding-right:16px}
 .company-page{padding-top:max(32px,env(safe-area-inset-top));padding-bottom:32px}

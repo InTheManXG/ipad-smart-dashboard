@@ -1,6 +1,6 @@
 const $ = id => document.getElementById(id);
-let keys = [], loading = false, refreshPending = false;
-let relayInvalidated = false;
+let loading = false, refreshPending = false;
+let relaySession = null;
 function node(tag, className, text) {
   const value = document.createElement(tag);
   value.className = className;
@@ -11,10 +11,12 @@ async function api(path) {
   const token = localStorage.getItem('pairing-token') || '';
   if (!token) throw new Error('请先在工作看板中连接');
   const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 18000);
+  relaySession.request = controller;
   try {
     const response = await fetch(`./api/relay/${path}`, {
       headers:{'X-Pairing-Token':token}, signal:controller.signal, cache:'no-store'
     });
+    if (controller.signal.aborted) throw new Error('查询超时，请稍后重试');
     if (response.status === 401) globalThis.invalidatePairing?.();
     if (!response.ok) throw new Error(response.status === 401 ? '访问口令无效，请重新连接' : '操作失败，请检查输入或稍后重试');
     return await response.json();
@@ -54,14 +56,14 @@ function renderUsage(card, item, data) {
     node('p','reset relay-time',`${new Date(data.updatedAt * 1000).toLocaleTimeString('zh-CN')} 更新`));
 }
 async function refreshRelay(force = false) {
-  if (document.hidden) return;
+  const session = relaySession;
+  if (!session || document.hidden) return;
   if (loading) { refreshPending = true; return; }
   loading = true;
   $('relay-refresh').disabled = true; $('relay-refresh').textContent = '更新中…';
   try {
-    const receivedKeys = await api('keys');
-    if (relayInvalidated) return;
-    keys = receivedKeys;
+    const keys = await api('keys');
+    if (session !== relaySession) return;
     $('relay-message').textContent = keys.length ? '' : '尚未配置 Key';
     const cards = keys.map(item => {
       const card = node('article','relay-card');
@@ -74,33 +76,48 @@ async function refreshRelay(force = false) {
       try {
         const path = `usage?id=${encodeURIComponent(item.id)}`;
         let data = await api(`${path}${force ? '&refresh=1' : ''}`);
-        if (relayInvalidated) return;
+        if (session !== relaySession) return;
         // 公网仅收到 Key 名单时可能尚无额度快照，不能把空对象画成查询成功。
         if (!force && !data.error && !Number.isFinite(data.updatedAt)) data = await api(`${path}&refresh=1`);
-        if (relayInvalidated) return;
+        if (session !== relaySession) return;
         renderUsage(cards[index], item, data.error || Number.isFinite(data.updatedAt) ? data : {error:'尚未收到额度，请稍后更新'});
-      } catch { if (relayInvalidated) return; renderUsage(cards[index], item, {error:'查询失败，请稍后重试'}); }
+      } catch { if (session !== relaySession) return; renderUsage(cards[index], item, {error:'查询失败，请稍后重试'}); }
     }
   } catch (error) {
+    if (session !== relaySession) return;
     // 认证或网络失败时移除旧额度，避免误认为仍是当前值。
     $('relay-cards').replaceChildren();
     $('relay-message').textContent = error.message;
   } finally {
-    loading = false;
-    $('relay-refresh').disabled = false; $('relay-refresh').textContent = '更新';
-    if (refreshPending) { refreshPending = false; refreshRelay(); }
+    if (session === relaySession) {
+      loading = false;
+      $('relay-refresh').disabled = false; $('relay-refresh').textContent = '更新';
+      if (refreshPending) { refreshPending = false; refreshRelay(); }
+    }
   }
+}
+function stopRelay() {
+  if (!relaySession) return;
+  clearInterval(relaySession.timer);
+  relaySession.request?.abort();
+  relaySession = null;
+  loading = refreshPending = false;
+  $('relay-refresh').disabled = false; $('relay-refresh').textContent = '更新';
+  $('relay-message').textContent = '';
+  $('relay-cards').replaceChildren();
+}
+function syncRelay() {
+  if ($('company').hidden) return stopRelay();
+  if (relaySession) return;
+  relaySession = {timer:setInterval(refreshRelay, 60000)};
+  refreshRelay();
 }
 // 手动更新绕过短期缓存，自动轮询仍沿用一分钟缓存。
 $('relay-refresh').onclick = () => refreshRelay(true);
-window.addEventListener('paired', () => refreshRelay());
-window.addEventListener('pairing-invalid', () => {
-  relayInvalidated = true; keys = []; refreshPending = false;
-  $('relay-cards').replaceChildren();
-});
+window.addEventListener('dashboard-pages-change', syncRelay);
+window.addEventListener('pairing-invalid', stopRelay);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshRelay(); });
-setInterval(refreshRelay, 60000);
-refreshRelay();
+syncRelay();
 
 // 分页导航共用现有入口，布局变化时按页面 ID 保留位置。
 const pages = document.querySelector('.pages');
@@ -118,22 +135,31 @@ function showPage(id) {
   const visible = visiblePageIds();
   currentPage = visible.includes(id) ? id : 'home';
   pages.scrollLeft = visible.indexOf(currentPage) * pages.clientWidth;
+  // 已关闭页的深链也要清除，避免重新开启后由 pageshow 或刷新意外跳回。
+  const hash = location.hash.slice(1);
+  if (globalThis.dashboardPagesReady && (hash === 'console' || hash === 'company') && !visible.includes(hash)) {
+    history.replaceState(history.state, '', '#' + currentPage);
+  }
 }
 function restorePage() {
   const id = location.hash.slice(1);
-  // 音乐布局由稍后抵达的快照决定，先记住刷新前的音乐页位置。
-  pendingPage = id === 'music' && document.getElementById(id).hidden ? id : null;
+  // 音乐布局与页面开关由两份独立快照决定，只保留尚未确认的锚点。
+  const waiting = id === 'music' || ((id === 'console' || id === 'company') && !globalThis.dashboardPagesReady);
+  pendingPage = waiting && document.getElementById(id).hidden ? id : null;
   showPage(pageIds.includes(id) ? id : 'home');
 }
 // 首页位于中间，加载和恢复页面时必须明确定位，不能默认露出左侧控制台。
 restorePage();
 window.addEventListener('pageshow', () => requestAnimationFrame(restorePage));
 window.addEventListener('hashchange', restorePage);
-window.addEventListener('page-layout-change', () => {
-  if (pendingPage && visiblePageIds().includes(pendingPage)) {
+function updatePageLayout() {
+  if (pendingPage && (!document.getElementById(pendingPage).hidden ||
+      (pendingPage !== 'music' && globalThis.dashboardPagesReady))) {
     showPage(pendingPage); pendingPage = null;
   } else showPage(currentPage);
-});
+}
+window.addEventListener('page-layout-change', updatePageLayout);
+window.addEventListener('dashboard-pages-change', updatePageLayout);
 function trackPage() {
   const width = pages.clientWidth;
   if (!width) return;

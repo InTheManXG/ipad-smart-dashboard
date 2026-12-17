@@ -26,6 +26,8 @@ struct PairedScreen: Identifiable {
 
 @MainActor final class ControlModel: ObservableObject {
     @Published var dashboard = "正在检查…"
+    @Published private(set) var consoleEnabled = true
+    @Published private(set) var relayKeysEnabled = true
     @Published var musicEnabled = false
     @Published var musicLayout = "standard"
     @Published var musicModernStyleEnabled = false
@@ -59,8 +61,10 @@ struct PairedScreen: Identifiable {
     @Published var busy = false
     @Published var message = ""
     @Published var failed = false
+    private var pendingFeatures: [String: Bool] = [:]
     private var pendingMusicChanges: [[String: Any]] = []
-    private(set) var musicSaveTask: Task<Void, Never>?
+    private var settingsFailure: String?
+    private(set) var settingsSaveTask: Task<Void, Never>?
 
     nonisolated static func request(_ payload: [String: Any]) throws -> [String: Any] {
         let process = Process(), input = Pipe(), output = Pipe()
@@ -86,8 +90,8 @@ struct PairedScreen: Identifiable {
     func perform(_ payload: [String: Any], success: String = "", completion: (([String: Any]) -> Void)? = nil) async {
         guard !busy else { return }
         busy = true
-        // 刷新和其他设置也会读写同一份配置，等已点选的音乐设置落盘后再操作。
-        await musicSaveTask?.value
+        // 刷新和其他设置也会读写同一份配置，等已点选的设置落盘后再操作。
+        await settingsSaveTask?.value
         failed = false; message = "正在处理…"
         do {
             let result = try await Task.detached { try Self.request(payload) }.value
@@ -100,7 +104,9 @@ struct PairedScreen: Identifiable {
         busy = false
     }
 
-    private func applyMusicStatus(_ result: [String: Any]) {
+    private func applySettingsStatus(_ result: [String: Any]) {
+        consoleEnabled = result["consoleEnabled"] as? Bool ?? true
+        relayKeysEnabled = result["relayKeysEnabled"] as? Bool ?? true
         musicEnabled = result["musicEnabled"] as? Bool ?? false
         musicLayout = result["musicLayout"] as? String ?? "standard"
         musicModernStyleEnabled = result["musicModernStyleEnabled"] as? Bool ?? false
@@ -117,8 +123,9 @@ struct PairedScreen: Identifiable {
 
     func refresh() async {
         await perform(["action": "status"]) { result in
+            self.settingsFailure = nil
             self.dashboard = result["dashboard"] as? String ?? "未知"
-            self.applyMusicStatus(result)
+            self.applySettingsStatus(result)
             self.musicLogin = result["musicLogin"] as? Bool ?? false
             self.appLogin = result["appLogin"] as? Bool ?? false
             let address = result["publicURL"] as? String ?? ""
@@ -142,31 +149,58 @@ struct PairedScreen: Identifiable {
         if !failed { await refresh() }
     }
 
-    // 先更新选中态。后台串行保存，等待心跳期间的点击按原顺序合并到下一批。
+    func setConsoleEnabled(_ enabled: Bool) {
+        consoleEnabled = enabled
+        pendingFeatures["consoleEnabled"] = enabled
+        saveSettings()
+    }
+
+    func setRelayKeysEnabled(_ enabled: Bool) {
+        relayKeysEnabled = enabled
+        pendingFeatures["relayKeysEnabled"] = enabled
+        saveSettings()
+    }
+
     private func saveMusicChange(_ change: [String: Any]) {
         pendingMusicChanges.append(change)
-        guard musicSaveTask == nil else { return }
-        failed = false; message = ""
-        musicSaveTask = Task {
-            defer { musicSaveTask = nil }
+        saveSettings()
+    }
+
+    // 页面开关只需保存最终值。音乐样式与背景有关联，必须按点击顺序应用。
+    private func nextSettingsRequest() -> [String: Any]? {
+        if !pendingFeatures.isEmpty {
+            var payload: [String: Any] = pendingFeatures
+            pendingFeatures.removeAll()
+            payload["action"] = "dashboard-features"
+            return payload
+        }
+        guard !pendingMusicChanges.isEmpty else { return nil }
+        let changes = Array(pendingMusicChanges.prefix(32))
+        pendingMusicChanges.removeFirst(changes.count)
+        return ["action": "music-changes", "changes": changes]
+    }
+
+    // 两类设置共用配置文件，串行写入，等待服务心跳时仍可操作开关。
+    private func saveSettings() {
+        guard settingsSaveTask == nil else { return }
+        failed = false; message = ""; settingsFailure = nil
+        settingsSaveTask = Task {
+            defer { settingsSaveTask = nil }
             var failure: String?
-            while !pendingMusicChanges.isEmpty {
-                let changes = Array(pendingMusicChanges.prefix(32))
-                pendingMusicChanges.removeFirst(changes.count)
+            while let payload = nextSettingsRequest() {
                 do {
-                    _ = try await Task.detached {
-                        try Self.request(["action": "music-changes", "changes": changes])
-                    }.value
+                    _ = try await Task.detached { try Self.request(payload) }.value
                 } catch {
                     failure = (error as NSError).domain
                 }
-                guard let failure, pendingMusicChanges.isEmpty else { continue }
+                guard let failure, pendingFeatures.isEmpty, pendingMusicChanges.isEmpty else { continue }
                 // 心跳失败时配置可能已写入。只在没有新点击时采用回读，避免旧结果覆盖新选择。
                 let status = try? await Task.detached { try Self.request(["action": "status"]) }.value
-                guard pendingMusicChanges.isEmpty else { continue }
-                if let status { applyMusicStatus(status) }
+                guard pendingFeatures.isEmpty, pendingMusicChanges.isEmpty else { continue }
+                if let status { applySettingsStatus(status) }
                 failed = true
-                message = status == nil ? "无法确认音乐设置，请刷新同步状态。" : failure
+                message = status == nil ? "无法确认设置，请刷新状态。" : failure
+                settingsFailure = message
             }
         }
     }
@@ -241,7 +275,20 @@ struct PairedScreen: Identifiable {
         }
     }
 
+    // 保存失败时回读可能重新展开列表，自动加载不能清除刚刚发生的开关错误。
+    func loadFeatureList(_ load: () async -> Void) async {
+        await settingsSaveTask?.value
+        guard !Task.isCancelled else { return }
+        await load()
+        if !failed, let settingsFailure {
+            failed = true
+            message = settingsFailure
+            self.settingsFailure = nil
+        }
+    }
+
     func loadConsole() async {
+        guard consoleEnabled else { return }
         await perform(["action": "console-list"]) { result in
             self.consoleItems = (result["items"] as? [[String: Any]] ?? []).compactMap {
                 guard let id = $0["id"] as? String, let name = $0["name"] as? String,
@@ -252,9 +299,9 @@ struct PairedScreen: Identifiable {
     }
 
     func loadKeys() async {
-        guard !busy else { return }
+        guard !busy, relayKeysEnabled else { return }
         keys = []; keysLoaded = false
-        await perform(["action": "keys"], success: "已读取中转站 Key") { result in
+        await perform(["action": "keys"]) { result in
             self.station = result["station"] as? [String: String]
             self.keysLoaded = true
             self.keys = (result["keys"] as? [[String: Any]] ?? []).compactMap {
@@ -283,6 +330,26 @@ struct ControlView: View {
     @ViewState private var kickingScreen: PairedScreen?
     @ViewState private var expandedScreens: Set<String> = []
 
+    private var featureSwitch: Binding<Bool>? {
+        switch section {
+        case "控制台": return Binding(get: { model.consoleEnabled }, set: model.setConsoleEnabled)
+        case "Key": return Binding(get: { model.relayKeysEnabled }, set: model.setRelayKeysEnabled)
+        default: return nil
+        }
+    }
+
+    private var inactiveFeature: some View {
+        let console = section == "控制台"
+        return VStack(spacing: 10) {
+            Image(systemName: console ? "square.grid.2x2" : "key.horizontal")
+                .font(.system(size: 38)).foregroundStyle(.secondary).accessibilityHidden(true)
+            Text(console ? "快捷控制台已关闭" : "中转站 Key 已关闭").font(.title3.bold())
+            Text(console ? "iPad 不显示此页，已添加的项目会保留。" : "iPad 不显示此页，已保存的中转站和 Key 会保留。")
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
     var body: some View {
         NavigationSplitView {
             List(selection: $section) {
@@ -297,26 +364,33 @@ struct ControlView: View {
             .navigationSplitViewColumnWidth(170)
             .disabled(model.busy)
         } detail: {
-            let hideStatus = section == "音乐" && model.message.isEmpty
+            let hideStatus = (section == "音乐" || featureSwitch != nil) && model.message.isEmpty
             VStack(alignment: .leading, spacing: section == "音乐" ? 12 : 20) {
                 HStack {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(section == "服务" ? "服务管理" : section == "连接" ? "连接与配对" : section == "控制台" ? "快捷控制台" : section == "音乐" ? "音乐同步" : section == "关于" ? "关于" : "中转站 Key")
                             .font(.largeTitle.bold())
-                        if section != "音乐" {
-                            Text(section == "服务" ? "管理这台 Mac 的后台服务与登录启动" : section == "连接" ? "选择连接方式，在 iPad 上打开对应地址并配对" : section == "控制台" ? "配置网页左侧的应用和脚本快捷入口" : section == "关于" ? "版本信息与自动更新" : "管理这台 Mac 的中转站 Key")
+                        if section != "音乐" && featureSwitch == nil {
+                            Text(section == "服务" ? "管理这台 Mac 的后台服务与登录启动" : section == "连接" ? "选择连接方式，在 iPad 上打开对应地址并配对" : "版本信息与自动更新")
                                 .font(.subheadline).foregroundStyle(.secondary).textSelection(.enabled)
                         }
                     }
                     Spacer()
                     if model.busy { ProgressView().controlSize(.small) }
-                    if section == "音乐" {
+                    if let featureSwitch {
+                        Toggle("启用", isOn: featureSwitch)
+                            .toggleStyle(.switch)
+                            .accessibilityLabel(section == "控制台" ? "启用快捷控制台" : "启用中转站 Key")
+                            .help(section == "控制台" ? "关闭后隐藏 iPad 快捷控制台，停止接收新的快捷操作。" : "关闭后隐藏 iPad 中转站额度页，停止查询 Key 用量。")
+                    } else if section == "音乐" {
                         Button { Task { await model.refresh() } } label: {
                             Label("刷新同步状态", systemImage: "arrow.clockwise")
                         }.labelStyle(.iconOnly).help("刷新同步状态")
                     }
                 }
-                if section == "控制台" {
+                if featureSwitch?.wrappedValue == false {
+                    inactiveFeature
+                } else if section == "控制台" {
                     ConsoleSettings(model: model)
                 } else if section == "音乐" {
                     musicSettings
@@ -326,7 +400,9 @@ struct ControlView: View {
                             if section == "服务" { services }
                             else if section == "连接" { connection }
                             else if section == "关于" { AboutView() }
-                            else { keySettings }
+                            else {
+                                keySettings.task { await model.loadFeatureList(model.loadKeys) }
+                            }
                         }.padding(2)
                     }
                 }
@@ -349,7 +425,8 @@ struct ControlView: View {
         .task { await model.refresh() }
         .onChange(of: section) { value in
             resetEditor()
-            Task { if value == "Key" { await model.loadKeys() } else if value == "连接" { await model.refreshConnections() } else if value != "控制台" && value != "关于" { await model.refresh() } }
+            if featureSwitch != nil && !model.failed { model.message = "" }
+            Task { if value == "连接" { await model.refreshConnections() } else if value == "音乐" || value == "服务" { await model.refresh() } }
         }
         .alert("删除 Key？", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
             Button("取消", role: .cancel) { deleting = nil }
@@ -689,8 +766,8 @@ struct ControlView: View {
                         .foregroundStyle(.secondary)
                     Button("添加中转站") { openStationEditor() }.buttonStyle(.borderedProminent)
                 }
-            } else {
-                Text("中转站配置尚未加载成功，请刷新重试。").foregroundStyle(.secondary)
+            } else if !model.failed {
+                ProgressView().controlSize(.small)
             }
             Button("刷新列表") { Task { await model.loadKeys() } }
         }
@@ -859,7 +936,7 @@ struct PublicAddressEditor: View {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         // 等待最后的设置写入，再卸载 launchd 服务，避免保存操作在退出后重启后台。
         Task {
-            await model.musicSaveTask?.value
+            await model.settingsSaveTask?.value
             do {
                 _ = try await Task.detached { try ControlModel.request(["action": "service-stop"]) }.value
                 sender.reply(toApplicationShouldTerminate: true)

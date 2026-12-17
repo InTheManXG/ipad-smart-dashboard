@@ -7,6 +7,7 @@ function node() {
 }
 const nodes = new Map(['console-actions', 'console-status', 'console-refresh','console-confirm','console-confirm-name','console-confirm-target','console-confirm-description','console-confirm-run','console-confirm-cancel'].map(id => [id, node()]));
 const pages = {clientWidth:1024,scrollLeft:1024};
+nodes.set('console', {hidden:false,clientWidth:1024,getBoundingClientRect(){return {left:-pages.scrollLeft};}});
 const calls = [], timers = [], intervals = [], item = {id:'d46acd26-c9c3-4afc-9ac6-64b9088c7005',name:'<script>test</script>',kind:'script',state:'idle'};
 const events = {};
 const permissionMessage = '控制台尚未允许此网页控制 Mac，请在 Mac「iPad 控制台 → 连接与配对」中开启「允许控制此 Mac」。';
@@ -16,7 +17,8 @@ const ctx = vm.createContext({
   document:{hidden:false,querySelector(){return pages;},getElementById:id => nodes.get(id),createElement:tag => Object.assign(node(),{tag}),addEventListener(){}},
   window:{addEventListener(name, callback){events[name] = callback;}}, location:{hash:'#console'},
   localStorage:{getItem(){return 'test-only';}},sessionStorage:{getItem(){return null;}}, AbortController,
-  setInterval(fn){intervals.push(fn);},
+  setInterval(fn){intervals.push(fn);return fn;},
+  clearInterval(fn){intervals.splice(intervals.indexOf(fn),1);},
   setTimeout(fn,delay){const timer={fn,delay};timers.push(timer);return timer;},
   clearTimeout(timer){const index=timers.indexOf(timer);if(index!==-1)timers.splice(index,1);},
   fetch:async (path, options) => {calls.push({path,options}); return {ok:status===200,status,json:async()=>options.method==='POST'?{ok:true}:path.endsWith('/permissions')?{controlAllowed}:items};}
@@ -250,6 +252,23 @@ vm.runInContext(fs.readFileSync('web/console.js','utf8'), ctx);
   assert.equal(calls.filter(call=>call.options.method==='POST').length,postsBeforeTimeout+1,'超时后轮询只读状态，不重复提交');
   ctx.fetch = originalFetch;
   items=[item];await run('loadConsole()');
+  await run('requestConsoleAction('+JSON.stringify(item)+')');
+  assert.equal(nodes.get('console-confirm').open,true);
+  nodes.get('console').hidden=true;
+  events['dashboard-pages-change']();
+  assert.equal(nodes.get('console-confirm').open,false,'关闭控制台时撤下确认弹窗');
+  assert.equal(nodes.get('console-confirm-name').textContent,'');
+  assert.equal(run('consoleSelection'),null);
+  assert.equal(intervals.length,0,'关闭控制台后无轮询');
+  requestCount=calls.length;
+  nodes.get('console-confirm-run').onclick();
+  await run('loadConsole()');
+  assert.equal(calls.length,requestCount,'过期的确认操作及刷新不能发出请求');
+  nodes.get('console').hidden=false;
+  events['dashboard-pages-change']();
+  await new Promise(setImmediate);
+  assert.equal(intervals.length,1);
+  assert.equal(list.querySelectorAll('button').length,1,'重开后重新加载列表');
   await run('requestConsoleAction('+JSON.stringify(item)+')');
   assert.equal(nodes.get('console-confirm').open,true);
   let resolveLate;

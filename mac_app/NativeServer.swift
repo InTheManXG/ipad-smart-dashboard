@@ -88,13 +88,18 @@ final class LocalKeys {
         } else { throw ControlError("不支持的 Key 操作") }
         return ["ok": true]
     }
-    func usage(_ id: String, force: Bool) throws -> JSONObject {
+    func clearUsageCache() {
+        lock.lock(); defer { lock.unlock() }
+        cache.removeAll()
+    }
+    func usage(_ id: String, force: Bool, stillEnabled: () -> Bool = { true }) throws -> JSONObject {
         let url = try usageURL()
         lock.lock()
         guard let items = try? records(), items.contains(where: { $0["id"] as? String == id }), let key = try? Secrets.get("company-" + id) else { lock.unlock(); throw ControlError("Key 不存在") }
         let cacheIdentity = url.absoluteString + "\n" + key
         if !force, let entry = cache[id], entry.0 == cacheIdentity, Date().timeIntervalSince1970 - (number(entry.1["updatedAt"]) ?? 0) < 60 { lock.unlock(); return entry.1 }
         lock.unlock()
+        guard stillEnabled() else { throw ControlError("中转站 Key 已停用") }
         var result: JSONObject
         do {
             guard let data = try HTTPFetch.request(url, token: "Bearer " + key, timeout: 12, limit: 1_000_000, header: "Authorization") as? JSONObject,
@@ -106,6 +111,8 @@ final class LocalKeys {
         } catch { result = ["error": "查询失败，请检查 Key 或稍后重试"] }
         result["updatedAt"] = Date().timeIntervalSince1970
         lock.lock(); defer { lock.unlock() }
+        // 旧查询在关停后才返回时，不能写回缓存供重新开启的页面使用。
+        guard stillEnabled() else { throw ControlError("中转站 Key 已停用") }
         guard try usageURL() == url, (try Secrets.get("company-" + id)) == key, try records().contains(where: { $0["id"] as? String == id }) else { throw ControlError("Key 已变更") }
         cache[id] = (cacheIdentity, result); return result
     }
@@ -221,9 +228,24 @@ struct ConsoleSnapshotUpload {
     }
 }
 
+// 每次重新开启时换一份标识。旧网页请求、长轮询指令及查询结果不得跨越关闭再开启的边界。
+private struct DashboardFeatures: Equatable {
+    private(set) var console: UUID? = UUID()
+    private(set) var relayKeys: UUID? = UUID()
+
+    mutating func apply(_ config: JSONObject) {
+        let enabled = configuredDashboardFeatures(config)
+        if enabled.console != (console != nil) { console = enabled.console ? UUID() : nil }
+        if enabled.relayKeys != (relayKeys != nil) { relayKeys = enabled.relayKeys ? UUID() : nil }
+    }
+}
+
 final class NativeBackend {
-    let lock = NSLock(), collector = CodexCollector(), music = NativeMusic(), keys = LocalKeys()
+    let lock = NSLock(), collector = CodexCollector(), music = NativeMusic()
+    let keys: LocalKeys
     let console: ConsoleActions
+    private let usageQueue = DispatchQueue(label: "ipad.native.cloud-usage")
+    private var features = DashboardFeatures()
     var quota: JSONObject = ["plan": "未知", "primary": NSNull(), "secondary": NSNull(), "quotaAvailable": false]
     var conversations: JSONObject = ["conversationsAvailable": false, "conversations": [JSONObject]()]
     private var suppressFullMusicAttention = false
@@ -231,10 +253,34 @@ final class NativeBackend {
     var cloudPairing: JSONObject = ["paired": false]
     let token: String
     let localPairing: LocalPairing
-    init(token: String? = nil, console: ConsoleActions = ConsoleActions(), screens: LocalScreens = LocalScreens(path: NativePaths.data.appendingPathComponent("local-screens.json"))) throws {
+    init(token: String? = nil, console: ConsoleActions = ConsoleActions(), keys: LocalKeys = LocalKeys(), screens: LocalScreens = LocalScreens(path: NativePaths.data.appendingPathComponent("local-screens.json"))) throws {
         self.console = console
+        self.keys = keys
         self.token = try token ?? displayToken()
         self.localPairing = LocalPairing(secret: self.token, screens: screens)
+    }
+    func applyDashboardFeatures(_ config: JSONObject) {
+        let closed = lock.withLock {
+            let wasEnabled = features.relayKeys != nil
+            features.apply(config)
+            return wasEnabled && features.relayKeys == nil
+        }
+        if closed { keys.clearUsageCache() }
+    }
+    private var currentFeatures: DashboardFeatures { lock.withLock { features } }
+
+    private func startConsole(_ value: JSONObject, access: UUID?) throws -> JSONObject? {
+        // 只串行化接收与停用，已交给后台执行的任务继续运行。
+        try lock.withLock {
+            guard let access, access == features.console else { return nil }
+            return try console.start(value)
+        }
+    }
+    private func queryUsage(_ id: String, force: Bool, access: UUID?) throws -> JSONObject? {
+        guard let access, access == currentFeatures.relayKeys else { return nil }
+        let result = Result { try keys.usage(id, force: force) { access == self.currentFeatures.relayKeys } }
+        guard access == currentFeatures.relayKeys else { return nil }
+        return try result.get()
     }
     func applyMusicSettings(_ config: JSONObject) {
         let enabled = config["musicEnabled"] as? Bool ?? true
@@ -252,12 +298,14 @@ final class NativeBackend {
     func status() -> JSONObject {
         lock.lock(); defer { lock.unlock() }
         var value = quota; value.merge(conversations) { _, new in new }
+        value["consoleEnabled"] = features.console != nil
+        value["relayKeysEnabled"] = features.relayKeys != nil
         // 弹窗开关跟随任务同一份快照，避免音乐加载较慢时先弹出再关闭。
         value["suppressFullMusicAttention"] = suppressFullMusicAttention
         value["state"] = "unknown"; value["schema"] = 1; value["servedAt"] = Date().timeIntervalSince1970
         return value
     }
-    func publicKeys() -> [JSONObject] {
+    private func publicKeys() -> [JSONObject] {
         (try? keys.list())?.compactMap { item in
             guard let id = item["id"] as? String, let name = item["name"] as? String else { return nil }
             return ["id": id, "name": name, "usage": JSONObject()]
@@ -286,10 +334,17 @@ final class NativeBackend {
         }
         let manager = secureEqual(request.headers["x-display-token"] ?? "", token)
         guard manager || localPairing.authorized(request.headers["x-pairing-token"] ?? "", userAgent: request.headers["user-agent"] ?? "") else { return json([:], 401) }
+        let access = currentFeatures
+        func disabled() -> (Int, String, Data) { json(["error": "feature_disabled"], 403) }
         func readReply(_ value: Any) -> (Int, String, Data) {
             // 额度查询可能等待外部响应，回包前复核，避免被踢会话收到迟到数据。
             guard manager || localPairing.authorized(request.headers["x-pairing-token"] ?? "") else { return json([:], 401) }
             return json(value)
+        }
+        func listReply(_ feature: KeyPath<DashboardFeatures, UUID?>, _ load: () throws -> [JSONObject]) throws -> (Int, String, Data) {
+            guard let id = access[keyPath: feature] else { return readReply([JSONObject]()) }
+            let items = try load()
+            return readReply(currentFeatures[keyPath: feature] == id ? items : [])
         }
         let canControl = manager || localPairing.allowsControl(request.headers["x-pairing-token"] ?? "")
         do {
@@ -299,15 +354,17 @@ final class NativeBackend {
                 switch path {
                 case "/api/status": var data = status(); data["controlAllowed"] = canControl; return readReply(data)
                 case "/api/permissions": return readReply(["controlAllowed": canControl])
-                case "/api/console": return readReply(try console.snapshot())
+                case "/api/console": return try listReply(\.console, console.snapshot)
                 case "/api/music":
                     var data = music.snapshot(knownArtwork: request.headers["x-music-artwork"])
                     data["controlAllowed"] = canControl
                     return readReply(data)
-                case "/api/relay/keys": return readReply(try keys.list())
+                case "/api/relay/keys": return try listReply(\.relayKeys, keys.list)
                 case "/api/relay/usage":
                     let id = parts?.queryItems?.first { $0.name == "id" }?.value ?? ""
-                    return readReply(try keys.usage(id, force: parts?.queryItems?.contains { $0.name == "refresh" && $0.value == "1" } == true))
+                    let force = parts?.queryItems?.contains { $0.name == "refresh" && $0.value == "1" } == true
+                    guard let usage = try queryUsage(id, force: force, access: access.relayKeys) else { return disabled() }
+                    return readReply(usage)
                 default: return json([:], 404)
                 }
             }
@@ -316,7 +373,10 @@ final class NativeBackend {
             switch path {
             case "/api/console/run":
                 guard request.method == "POST" else { return json([:], 405) }
-                do { return json(try console.start(value)) }
+                do {
+                    guard let result = try startConsole(value, access: access.console) else { return disabled() }
+                    return json(result)
+                }
                 catch { return json(["error": "项目不可执行、已删除或已有任务运行"], 409) }
             case "/api/relay/keys":
                 // 在规范化路径后鉴权，查询参数不能绕过管理写入限制。
@@ -334,8 +394,61 @@ final class NativeBackend {
             }
         } catch { return json(["error": "操作失败，请检查输入或服务状态"], 400) }
     }
+    func exchange(_ consoleUpload: inout ConsoleSnapshotUpload,
+                  publish: @escaping (JSONObject) throws -> JSONObject = { try publishDevice("api/device/exchange", $0) },
+                  allowed: (JSONObject) -> Bool = cloudCommandAllowed) throws {
+        let access = currentFeatures
+        let snapshot = access.console == nil ? [] : (try? console.snapshot()) ?? [JSONObject]()
+        let snapshotData = try jsonData(snapshot)
+        let publicList = access.relayKeys == nil ? [] : publicKeys()
+        let started = ProcessInfo.processInfo.systemUptime
+        let uploadConsole = consoleUpload.needsUpload(snapshotData, now: started)
+        var body: JSONObject = ["waitForCommand": true, "status": status(), "keys": publicList]
+        if uploadConsole { body["console"] = snapshot }
+        // 采集图标或读取钥匙串期间开关发生变化，丢弃旧快照，下一轮重新构建。
+        guard access == currentFeatures else { return }
+        let response = try publish(body)
+        if uploadConsole { consoleUpload.didUpload(snapshotData, now: started) }
+        guard let command = (response["commands"] as? [JSONObject])?.first,
+              let id = command["requestId"] as? String else { return }
+        let expires = started + (number(command["expiresIn"]) ?? 8)
+        let ok: Bool
+        switch command["kind"] as? String {
+        case "open":
+            if allowed(command), let thread = command["threadId"] as? String, canOpenConversation(thread) {
+                ok = (try? executeOpen(thread)) == true
+            } else { ok = false }
+        case "console":
+            if allowed(command), let target = command["id"] as? String, ProcessInfo.processInfo.systemUptime < expires {
+                ok = (try? startConsole(["id": target], access: access.console)) != nil
+            } else { ok = false }
+        case "usage":
+            guard let key = command["id"] as? String, let token = access.relayKeys,
+                  token == currentFeatures.relayKeys, ProcessInfo.processInfo.systemUptime < expires else {
+                ok = false
+                break
+            }
+            // 查询可能慢于公网轮询。保持任务和开关同步，关闭前发出的查询不得上传迟到的额度。
+            usageQueue.async {
+                guard ProcessInfo.processInfo.systemUptime < expires else { return }
+                let usage = try? self.queryUsage(key, force: true, access: token)
+                guard ProcessInfo.processInfo.systemUptime < expires else { return }
+                var ack: JSONObject = ["requestId": id, "ok": false]
+                if let usage, token == self.currentFeatures.relayKeys {
+                    ack["ok"] = true
+                    ack["usage"] = usage
+                }
+                _ = try? publish(["acks": [ack]])
+            }
+            return
+        default: ok = false
+        }
+        _ = try publish(["acks": [["requestId": id, "ok": ok]]])
+    }
     func run() throws {
-        applyMusicSettings(try configuration())
+        let initial = try configuration()
+        applyDashboardFeatures(initial)
+        applyMusicSettings(initial)
         var listenerError = ""
         // 公网不可用不能阻塞本地监听、采集和 App 状态刷新。
         Thread.detachNewThread {
@@ -364,31 +477,7 @@ final class NativeBackend {
                 let cycleStarted = ProcessInfo.processInfo.systemUptime
                 autoreleasepool {
                     do {
-                        let snapshot = (try? self.console.snapshot()) ?? [JSONObject]()
-                        let snapshotData = try jsonData(snapshot)
-                        let started = ProcessInfo.processInfo.systemUptime
-                        let uploadConsole = consoleUpload.needsUpload(snapshotData, now: started)
-                        var body: JSONObject = ["waitForCommand": true, "status": self.status(), "keys": self.publicKeys()]
-                        if uploadConsole { body["console"] = snapshot }
-                        let response = try publishDevice("api/device/exchange", body)
-                        if uploadConsole { consoleUpload.didUpload(snapshotData, now: started) }
-                        if let command = (response["commands"] as? [JSONObject])?.first,
-                           let id = command["requestId"] as? String {
-                            let ok: Bool
-                            let allowed = cloudCommandAllowed(command)
-                            if allowed, command["kind"] as? String == "open", let thread = command["threadId"] as? String,
-                               self.canOpenConversation(thread) {
-                                ok = (try? self.executeOpen(thread)) == true
-                            } else if allowed, command["kind"] as? String == "console", let target = command["id"] as? String {
-                                ok = (try? self.console.start(["id": target])) != nil
-                            } else if command["kind"] as? String == "usage", let key = command["id"] as? String {
-                                let usage = try? self.keys.usage(key, force: true)
-                                ok = usage != nil
-                                _ = try publishDevice("api/device/exchange", ["acks": [["requestId": id, "ok": ok, "usage": usage ?? JSONObject()] ]])
-                                return
-                            } else { ok = false }
-                            _ = try publishDevice("api/device/exchange", ["acks": [["requestId": id, "ok": ok]]])
-                        }
+                        try self.exchange(&consoleUpload)
                     } catch {
                         // 连接恢复后补发完整列表，不能沿用失败请求或旧连接的上传记录。
                         consoleUpload = ConsoleSnapshotUpload()
@@ -425,6 +514,7 @@ final class NativeBackend {
         while true {
             try autoreleasepool {
                 let config = try configuration()
+                applyDashboardFeatures(config)
                 applyMusicSettings(config)
                 if server?.failed == true { listenerError = server?.errorDescription ?? ""; server?.stop(); server = nil }
                 if config["dashboardEnabled"] as? Bool != false && server == nil {

@@ -1,5 +1,5 @@
 const consoleList = document.getElementById('console-actions');
-const consolePages = document.querySelector('.pages');
+const consolePage = document.getElementById('console');
 const consoleStatus = document.getElementById('console-status');
 const consoleRefresh = document.getElementById('console-refresh');
 let consoleSubmitting = false;
@@ -7,7 +7,7 @@ let consoleLoading = false;
 let consoleRenderKey = '';
 let consoleSelection = null;
 let consoleControlAllowed = false;
-let consoleInvalidated = false;
+let consoleSession = null;
 const subscriptionFeedback = new Map();
 const consoleConfirm = document.getElementById('console-confirm');
 const consoleControlMessage = globalThis.controlRequiredMessage;
@@ -28,17 +28,21 @@ function consoleMessage(message, error = false) {
   consoleStatus.className = error ? 'subscription-error' : 'note';
 }
 async function consoleRequest(path, body) {
+  const session = consoleSession;
+  if (!session) throw new Error('快捷控制台未启用');
   const headers = consoleHeaders();
   // 未配对不请求受保护接口，否则 401 会触发整页重载并再次进入未配对状态。
   if (!Object.values(headers).some(Boolean)) throw new Error('请先在工作看板中配对 Mac');
   // 旧版 Safari 支持 AbortController，但没有 AbortSignal.timeout。
   const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 12000);
+  session.requests.add(controller);
   try {
     const response = await fetch(path, {
       method: body ? 'POST' : 'GET', cache: 'no-store',
       headers: {...headers, ...(body ? {'Content-Type': 'application/json'} : {})},
       ...(body ? {body: JSON.stringify(body)} : {}), signal: controller.signal
     });
+    if (session !== consoleSession) return;
     if (response.status === 401) globalThis.invalidatePairing?.();
     if (response.status === 403) setConsoleControl(false);
     if (!response.ok) throw new Error(response.status === 401 ? '配对已失效，请在首页重新配对' : response.status === 403 ? consoleControlMessage : response.status === 409 ? '项目不可执行或已有任务运行，请刷新后重试' : response.status === 404 ? '项目已删除，请刷新列表' : 'Mac 未连接或控制台暂不可用');
@@ -50,7 +54,7 @@ async function consoleRequest(path, body) {
       throw timeoutError;
     }
     throw error;
-  } finally { clearTimeout(timer); }
+  } finally { clearTimeout(timer); session.requests.delete(controller); }
 }
 function renderConsole(items) {
   const busy = !consoleControlAllowed || consoleSubmitting || items.some(item => item.state === 'running');
@@ -123,21 +127,25 @@ function renderConsole(items) {
   if (!items.length) consoleList.append(Object.assign(document.createElement('p'), {className: 'empty', textContent: '在 Mac App 的「快捷控制台」中添加应用或脚本'}));
 }
 async function loadConsole() {
-  if (consoleInvalidated || consoleLoading || consoleSubmitting) return;
+  const session = consoleSession;
+  if (!session || document.hidden || consoleLoading || consoleSubmitting) return;
   consoleLoading = true;
   try {
-    setConsoleControl((await consoleRequest('./api/permissions')).controlAllowed === true);
+    const permission = await consoleRequest('./api/permissions');
+    if (session !== consoleSession) return;
+    setConsoleControl(permission.controlAllowed === true);
     const items = await consoleRequest('./api/console');
-    if (consoleInvalidated) return;
+    if (session !== consoleSession) return;
     renderConsole(items); consoleMessage(consoleControlAllowed ? '' : consoleControlMessage);
   } catch (error) {
+    if (session !== consoleSession) return;
     // 离线时禁止使用旧卡片触发操作，恢复连接后再读取最新配置。
     setConsoleControl(false);
     consoleRenderKey = ''; consoleList.replaceChildren(); consoleMessage(error.message, true);
-  } finally { consoleLoading = false; }
+  } finally { if (session === consoleSession) consoleLoading = false; }
 }
 function requestConsoleAction(item) {
-  if (consoleInvalidated) return;
+  if (!consoleSession) return;
   if (!consoleControlAllowed) { consoleMessage(consoleControlMessage); return; }
   if (consoleSubmitting) return;
   if (item.kind === 'app') { runConsoleAction(item); return; }
@@ -154,7 +162,8 @@ function requestConsoleAction(item) {
   document.getElementById('console-confirm-cancel').focus();
 }
 async function runConsoleAction(item) {
-  if (consoleInvalidated) return;
+  const session = consoleSession;
+  if (!session) return;
   if (!consoleControlAllowed) { consoleMessage(consoleControlMessage); return; }
   if (consoleSubmitting) return;
   consoleSubmitting = true; consoleRenderKey = '';
@@ -163,10 +172,11 @@ async function runConsoleAction(item) {
   try {
     // 网页只发送 ID，不接受网页覆盖本机配置的命令、路径或解释器。
     await consoleRequest('./api/console/run', {id: item.id});
-    if (consoleInvalidated) return;
+    if (session !== consoleSession) return;
     consoleMessage('Mac 已接收，正在更新执行状态…');
-    setTimeout(() => { consoleSubmitting = false; loadConsole(); }, 1200);
+    session.reload = setTimeout(() => { consoleSubmitting = false; loadConsole(); }, 1200);
   } catch (error) {
+    if (session !== consoleSession) return;
     consoleSubmitting = false;
     consoleMessage(error.name === 'TimeoutError' ? '请求超时，执行结果未确认；请刷新状态，不要重复点击' : error.message, true);
     // 失败后由刷新恢复按钮；不自动重发可能已执行的任务。
@@ -180,14 +190,28 @@ document.getElementById('console-confirm-cancel').onclick = () => { consoleSelec
 consoleConfirm.addEventListener('cancel', () => { consoleSelection = null; });
 consoleRefresh.onclick = loadConsole;
 window.addEventListener('hashchange', loadConsole);
-window.addEventListener('paired', loadConsole);
-window.addEventListener('pairing-invalid', () => {
-  consoleInvalidated = true; consoleControlAllowed = false; consoleSelection = null;
+function stopConsole() {
+  if (!consoleSession) return;
+  clearInterval(consoleSession.timer);
+  clearTimeout(consoleSession.reload);
+  for (const request of consoleSession.requests) request.abort();
+  consoleSession = null;
+  consoleSubmitting = consoleLoading = false;
   subscriptionFeedback.clear(); consoleRenderKey = '';
-  consoleConfirm.close(); consoleList.replaceChildren();
+  setConsoleControl(false); consoleList.replaceChildren(); consoleMessage('');
   for (const id of ['console-confirm-name', 'console-confirm-target', 'console-confirm-description']) document.getElementById(id).textContent = '';
-});
+}
+function syncConsole() {
+  if (consolePage.hidden) return stopConsole();
+  if (consoleSession) return;
+  // 关闭再开启后，之前的权限、执行回执和轮询结果都不能写入新页面。
+  consoleSession = {requests:new Set(), timer:setInterval(() => {
+    if (!document.hidden && consolePage.clientWidth > 0 &&
+        Math.abs(consolePage.getBoundingClientRect().left) < consolePage.clientWidth / 2) loadConsole();
+  }, 3000)};
+  loadConsole();
+}
+window.addEventListener('dashboard-pages-change', syncConsole);
+window.addEventListener('pairing-invalid', stopConsole);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) loadConsole(); });
-// 手势切页不会更新 hash，轮询按实际滚动位置判断控制台是否可见。
-setInterval(() => { if (!document.hidden && Math.round(consolePages.scrollLeft / consolePages.clientWidth) === 0) loadConsole(); }, 3000);
-loadConsole();
+syncConsole();

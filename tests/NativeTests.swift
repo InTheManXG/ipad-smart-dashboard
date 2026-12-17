@@ -39,6 +39,25 @@ import Darwin
         try check(consoleUpload.needsUpload(try jsonData([]), now: 101), "清空控制台立即上传")
         consoleUpload = ConsoleSnapshotUpload()
         try check(consoleUpload.needsUpload(consoleData, now: 101), "连接失败后重新上传完整列表")
+        do {
+            var settings: JSONObject = ["musicEnabled": true, "dashboardEnabled": false]
+            try check(configuredDashboardFeatures(settings) == (true, true), "旧配置默认保留控制台与中转站 Key")
+            try updateDashboardFeatures(&settings, ["action": "dashboard-features", "consoleEnabled": false])
+            try check(configuredDashboardFeatures(settings) == (false, true) && settings["relayKeysEnabled"] == nil, "独立关闭控制台")
+            try updateDashboardFeatures(&settings, ["relayKeysEnabled": false])
+            try check(configuredDashboardFeatures(settings) == (false, false), "关闭中转站不重置控制台")
+            try updateDashboardFeatures(&settings, ["consoleEnabled": true, "relayKeysEnabled": true])
+            try check(configuredDashboardFeatures(settings) == (true, true) && settings["musicEnabled"] as? Bool == true &&
+                      settings["dashboardEnabled"] as? Bool == false, "同时恢复两个功能不改变音乐与局域网设置")
+            let saved = try jsonData(settings)
+            for invalid: Any in [0, 1, "true", NSNull(), [true]] {
+                let mixed = try jsonObject(jsonData(["consoleEnabled": false, "relayKeysEnabled": invalid]))
+                try rejects("拒绝非布尔开关") { try updateDashboardFeatures(&settings, mixed) }
+                try check(try jsonData(settings) == saved && !configuredDashboardFeatures(mixed).relayKeys, "非法请求不部分写入，损坏偏好不开放查询")
+            }
+            try rejects("拒绝缺少开关的请求") { try updateDashboardFeatures(&settings, ["action": "dashboard-features"]) }
+            try rejects("拒绝混入其他设置") { try updateDashboardFeatures(&settings, ["consoleEnabled": false, "musicEnabled": false]) }
+        }
         // UA 只做展示，覆盖重叠标识、桌面模式与未知客户端，不能用作设备认证。
         for (ua, expected) in [
             ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/156.0.0.0 Safari/537.36 Edg/156.0.0.0", "Windows · Edge 156"),
@@ -1673,7 +1692,8 @@ import Darwin
         try check(try Data(contentsOf: iconStore.path) == cached, "高清缓存不重复改写")
         try check(try iconStore.snapshot()[0]["iconPixels"] == nil, "缓存元数据不上传")
         let httpScreens = LocalScreens()
-        let backend = try NativeBackend(token: "test-only", console: console, screens: httpScreens)
+        let keyStore = LocalKeys(path: root.appendingPathComponent("keys.json"))
+        let backend = try NativeBackend(token: "test-only", console: console, keys: keyStore, screens: httpScreens)
         let visibleTask = UUID().uuidString.lowercased(), attentionTask = UUID().uuidString.lowercased()
         backend.conversations = ["conversations": [["threadId": visibleTask]], "attention": ["threadId": attentionTask]]
         for layout in ["full", "standard", "priority"] {
@@ -1740,6 +1760,43 @@ import Darwin
         let consoleURL = url.deletingLastPathComponent().appendingPathComponent("console")
         let remoteItems = try HTTPFetch.request(consoleURL, token: webToken, header: "X-Pairing-Token") as! [JSONObject]
         try check(remoteItems.count == 1 && remoteItems[0]["target"] == nil, "本地 HTTP 仅返回快捷项目展示信息")
+        do {
+            let consoleOff: JSONObject = ["consoleEnabled": false]
+            let bothOff: JSONObject = ["consoleEnabled": false, "relayKeysEnabled": false]
+            let tokenHeader = ["x-pairing-token": webToken]
+            var upload = ConsoleSnapshotUpload()
+            var published = JSONObject(), ack = JSONObject()
+            try backend.exchange(&upload, publish: { body in
+                if let reply = (body["acks"] as? [JSONObject])?.first { ack = reply; return [:] }
+                published = body
+                backend.applyDashboardFeatures(consoleOff)
+                backend.applyDashboardFeatures([:])
+                return ["commands": [["kind": "console", "requestId": "old", "id": actionID]]]
+            }, allowed: { _ in true })
+            try check((published["console"] as? [JSONObject])?.count == 1 && ack["ok"] as? Bool == false, "拒绝停用前长轮询收到的旧命令")
+            backend.applyDashboardFeatures(consoleOff)
+            let status = try HTTPFetch.request(url, token: webToken, header: "X-Pairing-Token") as! JSONObject
+            try check(status["consoleEnabled"] as? Bool == false && status["relayKeysEnabled"] as? Bool == true, "局域网任务接口提供独立的功能开关")
+            let hidden = try HTTPFetch.request(consoleURL, token: webToken, header: "X-Pairing-Token") as! [JSONObject]
+            try check(hidden.isEmpty && (try console.list()).count == 1, "关闭后网页不读快捷项目，本机仍保留配置")
+            let denied = backend.handle(HTTPMessage(method: "POST", path: "/api/console/run", headers: tokenHeader, body: try jsonData(["id": actionID])))
+            try check(denied.0 == 403 && (try jsonObject(denied.2))["error"] as? String == "feature_disabled", "关闭后已授权网页也不能执行")
+            backend.applyDashboardFeatures(bothOff)
+            try backend.exchange(&upload, publish: { body in
+                if let reply = (body["acks"] as? [JSONObject])?.first { ack = reply; return [:] }
+                published = body
+                return ["commands": [["kind": "usage", "requestId": "disabled", "id": "disabled"]]]
+            })
+            let cloud = published["status"] as? JSONObject
+            try check(cloud?["consoleEnabled"] as? Bool == false && cloud?["relayKeysEnabled"] as? Bool == false &&
+                      cloud?["quotaAvailable"] != nil && cloud?["conversations"] != nil, "公网关闭两页不移除任务和订阅额度")
+            try check((published["console"] as? [JSONObject])?.isEmpty == true && (published["keys"] as? [JSONObject])?.isEmpty == true, "公网关闭时立即发送空列表")
+            try check(ack["requestId"] as? String == "disabled" && ack["ok"] as? Bool == false && ack["usage"] == nil, "拒绝关闭后的公网额度查询")
+            backend.applyDashboardFeatures(["relayKeysEnabled": false])
+            try backend.exchange(&upload, publish: { published = $0; return [:] })
+            try check((published["console"] as? [JSONObject])?.count == 1, "重新打开控制台后立即补发项目")
+            backend.applyDashboardFeatures([:])
+        }
         try check(backend.handle(HTTPMessage(method: "POST", path: "/api/console/save", headers: ["x-pairing-token": webToken], body: Data("{}".utf8))).0 == 404, "网页不能创建快捷项目")
         try console.delete(actionID)
         try rejects("删除立即阻止后续执行") { _ = try HTTPFetch.request(consoleURL.appendingPathComponent("run"), token: webToken, body: ["id": actionID], header: "X-Pairing-Token") }
@@ -1771,7 +1828,6 @@ import Darwin
         while !legacyServer.isRunning && Date() < legacyDeadline { Thread.sleep(forTimeInterval: 0.01) }
         guard let legacyPort = legacyServer.listener.port else { throw ControlError("旧模式测试监听失败") }
         try rejects("拒绝普通网站或旧版接口") { _ = try validatePublicAddress("http://127.0.0.1:\(legacyPort.rawValue)") }
-        let keyStore = LocalKeys(path: root.appendingPathComponent("keys.json"))
         try check((try managedKeys(localStore: keyStore) as? [JSONObject])?.isEmpty == true, "无需启动看板即可读取空 Key 列表")
         try check(try keyStore.station() == nil, "新安装先添加站点")
         try rejects("没有站点时禁止添加 Key") { _ = try keyStore.change(["action": "save", "name": "测试", "key": "test-only-not-a-real-key"]) }
@@ -1800,6 +1856,51 @@ import Darwin
         guard let usagePort = usageServer.listener.port else { throw ControlError("额度测试监听失败") }
         _ = try keyStore.saveStation(["type": "sub2api", "name": "本机测试", "url": "http://127.0.0.1:\(usagePort.rawValue)", "confirmAddressChange": true])
         try check(try number(keyStore.usage(keyID, force: true)["remaining"]) == 42, "实际额度请求使用所填地址、正确路径与鉴权")
+        do {
+            let off: JSONObject = ["relayKeysEnabled": false]
+            let headers = ["x-pairing-token": webToken]
+            let query = HTTPMessage(method: "GET", path: "/api/relay/usage?id=\(keyID)&refresh=1", headers: headers, body: Data())
+            backend.applyDashboardFeatures(off)
+            let list = backend.handle(HTTPMessage(method: "GET", path: "/api/relay/keys", headers: headers, body: Data()))
+            try check(list.0 == 200 && list.2 == Data("[]".utf8) && keyStore.cache.isEmpty, "关闭中转站清空网页列表和临时额度缓存")
+            try check(try keyStore.list().count == 1 && keyStore.station() != nil, "关闭中转站保留本地管理与站点")
+            let result = backend.handle(query)
+            try check(result.0 == 403 && (try jsonObject(result.2))["error"] as? String == "feature_disabled", "停用时局域网禁止强制查询")
+            backend.applyDashboardFeatures([:])
+            let delayed = try LocalHTTPServer(port: 0) { _ in
+                backend.applyDashboardFeatures(off)
+                backend.applyDashboardFeatures([:])
+                return (200, "application/json", Data("{\"isValid\":true,\"remaining\":99}".utf8))
+            }
+            delayed.start(); defer { delayed.stop() }
+            let deadline = Date().addingTimeInterval(5)
+            while !delayed.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.01) }
+            guard let delayedPort = delayed.listener.port else { throw ControlError("迟到额度测试监听失败") }
+            _ = try keyStore.saveStation(["type": "sub2api", "name": "延迟", "url": "http://127.0.0.1:\(delayedPort.rawValue)", "confirmAddressChange": true])
+            let stale = backend.handle(query)
+            try check(stale.0 == 403 && (try jsonObject(stale.2))["error"] as? String == "feature_disabled" && keyStore.cache.isEmpty, "关闭再开启后丢弃迟到的额度且不写缓存")
+            var upload = ConsoleSnapshotUpload()
+            func usageAck() throws -> JSONObject {
+                var result = JSONObject()
+                let done = DispatchSemaphore(value: 0)
+                try backend.exchange(&upload, publish: { body in
+                    if let ack = (body["acks"] as? [JSONObject])?.first {
+                        result = ack
+                        done.signal()
+                        return [:]
+                    }
+                    return ["commands": [["kind": "usage", "requestId": "test", "id": keyID]]]
+                })
+                guard done.wait(timeout: .now() + 5) == .success else { throw ControlError("公网额度回执超时") }
+                return result
+            }
+            let lateAck = try usageAck()
+            try check(lateAck["ok"] as? Bool == false && lateAck["usage"] == nil, "关闭再开启后公网回执不携带迟到的额度")
+            _ = try keyStore.saveStation(["type": "sub2api", "name": "本机测试", "url": "http://127.0.0.1:\(usagePort.rawValue)", "confirmAddressChange": true])
+            try check(try number(jsonObject(backend.handle(query).2)["remaining"]) == 42, "重新开启后可正常查询新额度")
+            let freshAck = try usageAck()
+            try check(freshAck["ok"] as? Bool == true && number((freshAck["usage"] as? JSONObject)?["remaining"]) == 42, "重新开启后公网可正常查询新额度")
+        }
         let otherStore = LocalKeys(path: keyStore.path)
         _ = try otherStore.saveStation(["type": "sub2api", "name": "另一地址", "url": "http://127.0.0.1:\(port.rawValue)", "confirmAddressChange": true])
         try check(try keyStore.usage(keyID, force: false)["error"] != nil, "其他进程改地址后不能复用旧额度缓存")

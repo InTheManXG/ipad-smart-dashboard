@@ -26,7 +26,7 @@ console.log('每日额度比例及缺失、超额边界验证通过');
   const usage = {remaining:10,unit:'USD',updatedAt:1700000000,dailyLimit:20,dailyUsed:10};
   const page = vm.createContext({
     document:{hidden:false,createElement:makeNode,getElementById(id){if(!nodes.has(id))nodes.set(id,makeNode());return nodes.get(id);}},
-    localStorage:{getItem(){return 'test-only';}},AbortController,setTimeout,clearTimeout,
+    localStorage:{getItem(){return 'test-only';}},AbortController,setTimeout,clearTimeout,setInterval(){},
     fetch:async url => {
       calls.push(url);
       if(url.endsWith('/keys'))return {ok:true,json:async()=>fixture};
@@ -38,6 +38,9 @@ console.log('每日额度比例及缺失、超额边界验证通过');
     },
   });
   vm.runInContext(fs.readFileSync('web/relay.js','utf8').split('// 手动更新绕过短期缓存')[0],page);
+  page.document.hidden = true;
+  page.syncRelay();
+  page.document.hidden = false;
   await page.refreshRelay(true);
   assert.equal(peak,1,'四个 Key 的手动更新不能并发');
   assert.equal(calls.filter(url=>url.includes('refresh=1')).length,4);

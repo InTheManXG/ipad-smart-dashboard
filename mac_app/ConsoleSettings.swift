@@ -296,7 +296,10 @@ private struct ConsoleFrames: PreferenceKey {
             }
             .task(id: scrollDirection) { await autoscroll(proxy, direction: scrollDirection) }
         }
-        .task { await model.loadConsole(); cacheIcons() }
+        .task {
+            await model.loadFeatureList(model.loadConsole)
+            cacheIcons()
+        }
         .onChange(of: model.consoleItems) { _ in cacheIcons() }
         .onChange(of: gestureActive) { active in
             if !active {

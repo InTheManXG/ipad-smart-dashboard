@@ -149,6 +149,32 @@ func configuration() throws -> JSONObject {
     }
     return try readJSON(NativePaths.config)
 }
+
+// 升级前没有功能开关，沿用原先的可用状态。已写入但损坏的开关不能意外开放网页操作。
+func configuredDashboardFeatures(_ config: JSONObject) -> (console: Bool, relayKeys: Bool) {
+    func enabled(_ key: String) -> Bool {
+        guard let value = config[key] else { return true }
+        guard let flag = value as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else { return false }
+        return flag.boolValue
+    }
+    return (enabled("consoleEnabled"), enabled("relayKeysEnabled"))
+}
+
+func updateDashboardFeatures(_ config: inout JSONObject, _ value: JSONObject) throws {
+    let fields = Set(value.keys).subtracting(["action"])
+    guard !fields.isEmpty, fields.isSubset(of: ["consoleEnabled", "relayKeysEnabled"]) else {
+        throw ControlError("看板功能设置项不正确")
+    }
+    var updated = config
+    for key in fields {
+        guard let flag = value[key] as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else {
+            throw ControlError("看板功能开关必须是布尔值")
+        }
+        updated[key] = flag.boolValue
+    }
+    config = updated
+}
+
 func validatedMusicLayout(_ value: Any?) throws -> String {
     guard let layout = value as? String, ["standard", "priority", "full"].contains(layout) else {
         throw ControlError("音乐布局不正确")

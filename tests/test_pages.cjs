@@ -137,4 +137,21 @@ assert.equal(destination,2160,'动画中途反向翻页回到原屏');
 scroll(2150); idle();
 assert.equal(pages.scrollLeft,2160,'动画被中断后仍归位');
 assert.equal(pages.style.scrollSnapType,'');
+pages.scrollTo=({left})=>{pages.scrollLeft=left;};
+const closing=drag();
+closing('touchmove',170,0);
+sections.company.hidden=sections.console.hidden=true;
+events['dashboard-pages-change']();
+closing('touchend',170,0); idle();
+assert.equal(pages.scrollLeft,0,'拖动中关闭左右两页，旧手势不会覆盖首页定位');
+assert.equal(pages.style.scrollSnapType,'');
+for(const dx of [-200,200]) {
+  const outside=drag();
+  outside('touchmove',dx,0); outside('touchend',dx,0); idle();
+  assert.equal(pages.scrollLeft,0,'仅剩工作看板时不能横滑到空白页');
+}
+sections.music.hidden=false;events['page-layout-change']();
+const intoMusic=drag();
+intoMusic('touchmove',-200,0);intoMusic('touchend',-200,0);idle();
+assert.equal(pages.scrollLeft,1080,'关闭左右两页后仍能横滑进入全屏音乐');
 console.log('锚点、布局恢复、慢滑与快滑、横纵方向锁定、点击和中断归位验证通过');

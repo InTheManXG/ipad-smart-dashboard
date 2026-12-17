@@ -18,6 +18,18 @@ let controlAllowed = false;
 const controlRequiredMessage = '控制台尚未允许此网页控制 Mac，请在 Mac「iPad 控制台 → 连接与配对」中开启「允许控制此 Mac」。';
 // 各页面共用同一授权指引；入口脚本先于其他页面模块执行。
 globalThis.controlRequiredMessage = controlRequiredMessage;
+// 首次连接及重新配对时先隐藏两页，只有有效快照缺少字段才按旧版默认开启。
+globalThis.dashboardPagesReady = false;
+function updateDashboardPages(status) {
+  const consoleHidden = !status || status.consoleEnabled === false;
+  const keysHidden = !status || status.relayKeysEnabled === false;
+  if (globalThis.dashboardPagesReady === Boolean(status) &&
+      $('console').hidden === consoleHidden && $('company').hidden === keysHidden) return;
+  globalThis.dashboardPagesReady = Boolean(status);
+  $('console').hidden = consoleHidden;
+  $('company').hidden = keysHidden;
+  window.dispatchEvent(new Event('dashboard-pages-change'));
+}
 let pairingInvalidated = false;
 function invalidatePairing() {
   if (pairingInvalidated) return;
@@ -140,30 +152,45 @@ function render(data) {
   }
   if (!$('windows').children.length) $('windows').append(element('p','empty','当前没有可用的额度窗口'));
 }
-async function refresh() {
+async function refresh(showPairing = true) {
   if (busy || document.hidden) return;
-  if (!token) { $('connection').className = 'disconnected'; $('connection').textContent = '尚未连接'; $('settings').showModal(); return; }
+  const requestedToken = token;
+  // 旧版的本机管理口令仍需读取页面开关，不改变原配对入口及主页认证方式。
+  const legacy = !token && globalThis.sessionStorage?.getItem('display-token');
+  if (!token && showPairing) {
+    $('connection').className = 'disconnected'; $('connection').textContent = '尚未连接';
+    $('settings').showModal();
+  }
+  if (!token && !legacy) return;
   busy = true;
   const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), 7000);
   try {
-    const response = await fetch('./api/status',{headers:{'X-Pairing-Token':token},cache:'no-store',signal:controller.signal});
+    const headers = legacy ? {'X-Display-Token':legacy} : {'X-Pairing-Token':token};
+    const response = await fetch('./api/status',{headers,cache:'no-store',signal:controller.signal});
+    if (pairingInvalidated || requestedToken !== token) return;
     if (response.status === 401) {
       invalidatePairing();
       return;
     }
     if (!response.ok) throw new Error('Mac 状态服务未连接');
     const data = await response.json();
-    if (pairingInvalidated) return;
+    if (pairingInvalidated || requestedToken !== token) return;
     if (!Number.isFinite(data.servedAt) || Date.now()/1000 - data.servedAt > 20) throw new Error('状态数据已过期');
+    updateDashboardPages(data);
+    if (legacy) return;
     render(data); lastSuccess = Date.now(); $('connection').className = 'connected'; $('connection').textContent = '● 已连接';
   } catch (error) {
+    if (pairingInvalidated || requestedToken !== token || legacy) return;
     // 移除总体状态栏后，连接错误仍需可见，避免把旧列表误认为实时数据。
     updateAttention(null, false);
     renderTaskLights();
     $('connection').className = 'disconnected';
     $('connection').textContent = error.name === 'AbortError' ? '连接超时，正在重试' : error.message;
     $('summary').textContent = lastSuccess ? '下方保留上次数据，并非当前状态' : '请检查 Mac 和网络连接';
-  } finally { clearTimeout(timer); busy = false; }
+  } finally {
+    clearTimeout(timer); busy = false;
+    if (token && requestedToken !== token) refresh();
+  }
 }
 const attentionDismissalKey = 'dismissed-attention-v1';
 let attention = null, opening = false;
@@ -278,6 +305,7 @@ $('settings-form').addEventListener('submit', async event => {
     const result = await response.json(); token = result.token;
     clearAttentionDismissals();
     localStorage.setItem('pairing-token', token); $('token').value = ''; $('settings').close();
+    updateDashboardPages(null);
     window.dispatchEvent(new Event('paired')); refresh();
   } catch (error) { $('pairing-error').textContent = error.message; }
 });
@@ -306,7 +334,7 @@ document.addEventListener('keydown', event => {
   }
 });
 $('connect').onclick = () => $('settings').showModal();
-$('refresh').onclick = refresh;
+$('refresh').onclick = () => refresh();
 // 主屏幕独立模式没有地址栏，提供页面重载入口以获取最新界面。
 $('reload').onclick = () => location.reload();
 let wakePending = false, wakeFailed = false, wakeRestoring = wantWake;
@@ -422,4 +450,4 @@ $('fullscreen').onclick = async () => {
 document.addEventListener('fullscreenchange', showFullscreenState);
 showFullscreenState(); showWakeState(); keepAwake();
 function clock() { $('clock').textContent = new Date().toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'}); }
-clock(); setInterval(clock,1000); setInterval(() => {if(token) refresh();},1000); refresh();
+clock(); setInterval(clock,1000); setInterval(() => refresh(false),1000); refresh();

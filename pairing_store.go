@@ -69,6 +69,15 @@ func cleanStatus(value any) (Object, error) {
 	}
 	// 白名单仅保留网页展示字段，私密配置不会随快照传出。
 	result := selectFields(input, "state", "plan", "primary", "secondary", "conversationsTotal", "conversationsAvailable", "quotaAvailable", "cached", "updatedAt")
+	// 旧版 Mac 未提供开关，沿用原有功能。显式上报的开关只接受布尔值。
+	for _, key := range []string{"consoleEnabled", "relayKeysEnabled"} {
+		raw, exists := input[key]
+		enabled, valid := raw.(bool)
+		if exists && !valid {
+			return nil, fail(400, "invalid_snapshot")
+		}
+		result[key] = !exists || enabled
+	}
 	tasks := []any{}
 	if raw, exists := input["conversations"]; exists {
 		var valid bool
@@ -219,12 +228,18 @@ type storeQuery interface {
 }
 
 type deviceSnapshot struct {
-	received  time.Time
-	status    Object
-	music     Object
-	keys      []any
-	console   []any
-	consoleAt time.Time
+	received       time.Time
+	status         Object
+	music          Object
+	keys           []any
+	console        []any
+	consoleAt      time.Time
+	keysGeneration uint64
+}
+
+func (d *deviceSnapshot) disabled(kind string) bool {
+	return d != nil && ((kind == "console" && d.status["consoleEnabled"] == false) ||
+		((kind == "keys" || kind == "usage") && d.status["relayKeysEnabled"] == false))
 }
 
 type pendingCommand struct {
@@ -803,7 +818,8 @@ func (s *Store) Exchange(id string, value Object) (Object, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	previous := s.snapshots[id]
-	status, song := Object{"schema": 1, "conversations": []any{}}, Object{"state": "offline", "layout": "standard", "translationEnabled": false, "phoneticEnabled": false, "backgroundEnabled": false}
+	status := Object{"schema": 1, "conversations": []any{}, "consoleEnabled": true, "relayKeysEnabled": true}
+	song := Object{"state": "offline", "layout": "standard", "translationEnabled": false, "phoneticEnabled": false, "backgroundEnabled": false}
 	keys, console := []any{}, []any{}
 	consoleAt := time.Time{}
 	if previous != nil {
@@ -828,13 +844,18 @@ func (s *Store) Exchange(id string, value Object) (Object, error) {
 		}
 		song = next
 	}
-	if raw, exists := value["keys"]; exists {
+	// 关闭时丢弃旧列表和同批或后续补发的快照，重新开启后只接受新上传的内容。
+	if status["relayKeysEnabled"] == false {
+		keys = []any{}
+	} else if raw, exists := value["keys"]; exists {
 		keys, err = cleanKeys(raw)
 		if err != nil {
 			return nil, err
 		}
 	}
-	if raw, exists := value["console"]; exists {
+	if status["consoleEnabled"] == false {
+		console, consoleAt = []any{}, time.Time{}
+	} else if raw, exists := value["console"]; exists {
 		console, err = cleanConsole(raw)
 		if err != nil {
 			return nil, err
@@ -859,7 +880,25 @@ func (s *Store) Exchange(id string, value Object) (Object, error) {
 		}
 	}
 	now := time.Now()
-	s.snapshots[id] = &deviceSnapshot{now, status, song, keys, console, consoleAt}
+	current := &deviceSnapshot{received: now, status: status, music: song, keys: keys, console: console, consoleAt: consoleAt}
+	if previous != nil {
+		current.keysGeneration = previous.keysGeneration
+	}
+	s.snapshots[id] = current
+	// 先取消指令再处理回执，避免同批或迟到的成功回执返回已关闭的内容。
+	keysClosed := current.disabled("usage") && !previous.disabled("usage")
+	consoleClosed := current.disabled("console") && !previous.disabled("console")
+	if keysClosed {
+		current.keysGeneration++
+	}
+	if keysClosed || consoleClosed {
+		for _, command := range s.pending[id] {
+			if current.disabled(command.payload["kind"].(string)) {
+				command.result = Object{"ok": false, "error": "feature_disabled"}
+			}
+		}
+		s.notifyLocked()
+	}
 	// 断线快照只短期保留，历史设备数量不会无限占用内存。
 	for key, snapshot := range s.snapshots {
 		if now.Sub(snapshot.received) > time.Minute {
@@ -924,6 +963,12 @@ func (s *Store) Exchange(id string, value Object) (Object, error) {
 
 func (s *Store) readLocked(id, kind, key string) (any, error) {
 	item, now := s.snapshots[id], time.Now()
+	if item.disabled(kind) {
+		if kind == "usage" {
+			return nil, fail(403, "feature_disabled")
+		}
+		return []any{}, nil
+	}
 	if item == nil || now.Sub(item.received) > freshTTL {
 		if kind == "music" {
 			enabled, layout := false, any("standard")
@@ -1013,6 +1058,9 @@ func (s *Store) command(id string, value Object, kind, token string, wait time.D
 		if kind != "usage" && permission["controlAllowed"] != true {
 			return nil, fail(403, "control_not_allowed")
 		}
+		if s.snapshots[id].disabled(kind) {
+			return nil, fail(403, "feature_disabled")
+		}
 		return permission, nil
 	}
 	if _, err := checkAccess(); err != nil {
@@ -1086,8 +1134,19 @@ func (s *Store) command(id string, value Object, kind, token string, wait time.D
 		}
 		payload["id"] = key
 	}
-	if kind == "usage" && !s.waitLocked(time.Now().Add(wait), func() bool { return len(s.pending[id]) == 0 }) {
-		return nil, fail(409, "device_busy")
+	if kind == "usage" {
+		// 额度查询可能排在其他指令之后。即使等待期间又重新开启，也不执行关闭前的旧查询。
+		generation := s.snapshots[id].keysGeneration
+		cancelled := func() bool { return s.snapshots[id] == nil || s.snapshots[id].keysGeneration != generation }
+		if !s.waitLocked(time.Now().Add(wait), func() bool { return len(s.pending[id]) == 0 || cancelled() }) {
+			return nil, fail(409, "device_busy")
+		}
+		if cancelled() {
+			if _, err := checkAccess(); err != nil {
+				return nil, err
+			}
+			return nil, fail(403, "feature_disabled")
+		}
 	}
 	permission, err := checkAccess()
 	if err != nil {
@@ -1115,6 +1174,9 @@ func (s *Store) command(id string, value Object, kind, token string, wait time.D
 	// 回执不能恢复已经撤销的会话或控制权限。
 	if _, err := checkAccess(); err != nil {
 		return nil, err
+	}
+	if command.result["error"] == "feature_disabled" {
+		return nil, fail(403, "feature_disabled")
 	}
 	if command.result["ok"] != true {
 		return nil, fail(409, "unconfirmed")

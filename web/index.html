@@ -8,7 +8,7 @@
   <div class="dialog-actions"><button id="console-confirm-cancel" type="button">取消</button><button id="console-confirm-run" type="button">执行</button></div>
 </dialog>
 <div class="pages" tabindex="0" aria-label="看板页面">
-<section id="console" class="dashboard-page console-page" aria-labelledby="console-title">
+<section id="console" class="dashboard-page console-page" hidden aria-labelledby="console-title">
   <h1 id="console-title">快捷控制台</h1>
   <section class="console-shortcuts" aria-labelledby="console-shortcuts-title">
     <div class="section-head"><h2 id="console-shortcuts-title">快捷操作</h2><button id="console-refresh" type="button">刷新</button></div>
@@ -65,7 +65,7 @@
 </section>
 </div>
 <section id="music" class="dashboard-page music-page" hidden aria-busy="true" aria-label="音乐"></section>
-<section id="company" class="dashboard-page company-page" aria-labelledby="company-title">
+<section id="company" class="dashboard-page company-page" hidden aria-labelledby="company-title">
   <div class="section-head"><div><h2 id="company-title">中转站key 额度信息</h2><p class="section-description">订阅额度 · 每分钟更新 · Key 请在 Mac 控制台管理</p></div><div class="relay-actions"><button id="relay-refresh" type="button">更新</button></div></div>
   <p id="relay-message" class="note" role="status"></p><div id="relay-cards"></div>
 </section></div>

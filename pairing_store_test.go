@@ -9,8 +9,98 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
+
+func TestPairingFeatureSwitchTypes(t *testing.T) {
+	for _, key := range []string{"consoleEnabled", "relayKeysEnabled"} {
+		for _, invalid := range []any{nil, 0, 1, "false", Object{}} {
+			_, err := cleanStatus(Object{key: invalid})
+			pairingError(t, err, 400)
+		}
+	}
+}
+
+func TestPairingDisableCancelsCommands(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := newPairingStore(t)
+		id := registerPairingDevice(t, store)
+		token := pairWeb(t, store, id, "iPad")
+		allowPairingControl(t, store, id, token)
+		key, action := newID(), newID()
+		upload := Object{"status": Object{}, "keys": []any{Object{"id": key, "name": "测试"}},
+			"console": []any{Object{"id": action, "name": "应用", "kind": "app", "state": "idle"}}}
+		exchange := func(body Object) []any {
+			t.Helper()
+			response, err := store.Exchange(id, body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return response["commands"].([]any)
+		}
+		start := func(kind, target string) <-chan error {
+			done := make(chan error, 1)
+			go func() {
+				_, err := store.Command(id, Object{"id": target}, kind, token)
+				done <- err
+			}()
+			synctest.Wait()
+			return done
+		}
+		disabled := func(done <-chan error) {
+			t.Helper()
+			synctest.Wait()
+			select {
+			case err := <-done:
+				pairingError(t, err, 403)
+				if err.Error() != "feature_disabled" {
+					t.Fatal("意外的拒绝原因", err)
+				}
+			default:
+				t.Fatal("关闭功能未唤醒正在等待的请求")
+			}
+		}
+		// 额度查询排在尚未下发的控制台操作后面。关闭 Key 应只取消查询。
+		exchange(upload)
+		console := start("console", action)
+		queued := start("usage", key)
+		commands := exchange(Object{"status": Object{"relayKeysEnabled": false}})
+		disabled(queued)
+		if len(commands) != 1 || commands[0].(Object)["kind"] != "console" {
+			t.Fatal("关闭 Key 影响控制台指令")
+		}
+		// 同一批上报的关闭和成功回执，以关闭为准。
+		ack := Object{"requestId": commands[0].(Object)["requestId"], "ok": true}
+		exchange(Object{"status": Object{"consoleEnabled": false}, "acks": []any{ack}})
+		disabled(console)
+
+		exchange(upload)
+		console = start("console", action)
+		if len(exchange(Object{"status": Object{"consoleEnabled": false}})) != 0 {
+			t.Fatal("已关闭的控制台指令不应下发")
+		}
+		disabled(console)
+		usage := start("usage", key)
+		command := exchange(Object{"status": Object{"consoleEnabled": false}})[0].(Object)
+		exchange(Object{"status": Object{"relayKeysEnabled": false}})
+		disabled(usage)
+		// 重新开启后，上一轮的迟到回执不能完成新查询。
+		exchange(upload)
+		usage = start("usage", key)
+		ack = Object{"requestId": command["requestId"], "ok": true, "usage": Object{"remaining": 12}}
+		exchange(Object{"acks": []any{ack}})
+		commands = exchange(upload)
+		if len(commands) != 1 || commands[0].(Object)["requestId"] == command["requestId"] {
+			t.Fatal("重新开启后应仅下发新请求")
+		}
+		ack["requestId"] = commands[0].(Object)["requestId"]
+		exchange(Object{"acks": []any{ack}})
+		if err := <-usage; err != nil {
+			t.Fatal(err)
+		}
+	})
+}
 
 func TestConversationCounts(t *testing.T) {
 	// 同一任务可同时运行且未读，分类合计可以超过总数。

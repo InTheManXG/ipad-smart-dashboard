@@ -182,6 +182,69 @@ func (f *httpFixture) awaitCommand(device map[string]string, snapshot Object) Ob
 	return nil
 }
 
+func TestHTTPPairingFeatureSwitches(t *testing.T) {
+	f := newHTTPFixture(t, "pairing")
+	device := f.register()
+	web, screen := f.pair(device, "iPad")
+	f.call("POST", "/api/pairing/permission", Object{"id": screen, "controlAllowed": true}, device, 200)
+	action, key := newID(), newID()
+	console := []any{Object{"id": action, "name": "应用", "kind": "app", "state": "idle"}}
+	keys := []any{Object{"id": key, "name": "测试 Key", "usage": Object{"remaining": 12}}}
+	usage := "/api/relay/usage?id=" + key
+	exchange := func(value Object) {
+		t.Helper()
+		f.call("POST", "/api/device/exchange", value, device, 200)
+	}
+	checkLists := func(wantConsole, wantKeys bool) {
+		t.Helper()
+		status := httpObject(t, f.call("GET", "/api/status", nil, web, 200))
+		if status["consoleEnabled"] != wantConsole || status["relayKeysEnabled"] != wantKeys {
+			t.Fatal("功能开关与 Mac 上报的状态不符", status)
+		}
+		for path, enabled := range map[string]bool{"/api/console": wantConsole, "/api/relay/keys": wantKeys} {
+			list, ok := f.call("GET", path, nil, web, 200).value.([]any)
+			if !ok || (enabled && len(list) != 1) || (!enabled && len(list) != 0) {
+				t.Fatalf("%s 列表错误 %v", path, list)
+			}
+		}
+	}
+	// 旧客户端没有开关。新版关闭其中一项时，另一项应继续可用。
+	exchange(Object{"status": Object{}, "console": console, "keys": keys, "music": Object{"state": "idle", "enabled": true}})
+	checkLists(true, true)
+	exchange(Object{"status": Object{"consoleEnabled": false}})
+	checkLists(false, true)
+	if result := httpObject(t, f.call("POST", "/api/console/run", Object{"id": action}, web, 403)); result["error"] != "feature_disabled" {
+		t.Fatal("关闭控制台后仍可执行", result)
+	}
+	if result := httpObject(t, f.call("GET", usage, nil, web, 200)); result["remaining"] != float64(12) {
+		t.Fatal("关闭控制台影响了额度查询")
+	}
+	exchange(Object{"status": Object{"consoleEnabled": true, "relayKeysEnabled": false}, "console": console})
+	checkLists(true, false)
+	for _, path := range []string{usage, usage + "&refresh=1"} {
+		if result := httpObject(t, f.call("GET", path, nil, web, 403)); result["error"] != "feature_disabled" {
+			t.Fatal("关闭 Key 后仍能查询额度", result)
+		}
+	}
+	status := Object{"consoleEnabled": false, "relayKeysEnabled": false, "quotaAvailable": true, "primary": Object{"used": 3}}
+	exchange(Object{"status": status, "console": console, "keys": keys})
+	exchange(Object{"console": console, "keys": keys})
+	checkLists(false, false)
+	if result := httpObject(t, f.call("GET", "/api/status", nil, web, 200)); result["quotaAvailable"] != true || result["primary"].(Object)["used"] != float64(3) {
+		t.Fatal("关闭 Key 后不应影响 Codex 额度")
+	}
+	if result := httpObject(t, f.call("GET", "/api/music", nil, web, 200)); result["enabled"] != true {
+		t.Fatal("音乐同步不受开关影响")
+	}
+	// 重新开启后不能看见关闭前或关闭期间上传的旧数据。
+	exchange(Object{"status": Object{"consoleEnabled": true, "relayKeysEnabled": true}})
+	f.call("GET", "/api/console", nil, web, 503)
+	f.call("GET", usage, nil, web, 404)
+	exchange(Object{"console": console, "keys": keys})
+	checkLists(true, true)
+	f.call("GET", usage, nil, web, 200)
+}
+
 func TestHTTPPairingPermissionsAndCommands(t *testing.T) {
 	f := newHTTPFixture(t, "pairing")
 	device, other := f.register(), f.register()
