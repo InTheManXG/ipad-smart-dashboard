@@ -247,6 +247,35 @@ func validatedLyricOptions(_ value: JSONObject) throws -> (translation: Bool, ph
     }
     return (translation.boolValue, phonetic.boolValue)
 }
+
+private func applyMusicChange(_ config: inout JSONObject, _ value: JSONObject) throws {
+    let action = value["action"] as? String ?? ""
+    switch action {
+    case "music-layout":
+        try updateMusicLayout(&config, value)
+    case "music-lyrics":
+        let options = try validatedLyricOptions(value)
+        config["musicTranslationEnabled"] = options.translation
+        config["musicPhoneticEnabled"] = options.phonetic
+    case "music-skip":
+        let skip = try validatedMusicSkip(value)
+        config["musicSkipEnabled"] = skip.enabled
+        config["musicSkipSeconds"] = skip.seconds
+    case "music-start", "music-stop":
+        config["musicEnabled"] = action == "music-start"
+    default:
+        throw ControlError("只能批量修改音乐设置")
+    }
+}
+
+// 在临时副本中按请求顺序应用，所有校验通过后才一次性替换调用方配置。
+func applyMusicChanges(_ config: inout JSONObject, _ changes: [JSONObject]) throws {
+    guard (1...32).contains(changes.count) else { throw ControlError("音乐批量设置数量必须在 1 到 32 条之间") }
+    var updated = config
+    for change in changes { try applyMusicChange(&updated, change) }
+    config = updated
+}
+
 func displayToken() throws -> String {
     let account = NativePaths.identityAccount("display-token")
     if let token = try Secrets.get(account) { return token }

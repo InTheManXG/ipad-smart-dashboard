@@ -1217,6 +1217,65 @@ import Darwin
         }
         try check(configuredMusicLayout([:]) == "standard", "旧配置默认使用标准音乐布局")
         do {
+            // 批量音乐设置必须按请求顺序作用于同一份临时配置，布局和各自偏好互不覆盖。
+            var settings: JSONObject = [
+                "publicURL": "https://display.example.com",
+                "dashboardEnabled": true,
+                "musicEnabled": false,
+                "musicLayout": "full",
+                "musicAppleStyleEnabled": false,
+                "musicPriorityAppleStyleEnabled": false,
+                "musicTranslationEnabled": false,
+                "musicPhoneticEnabled": false,
+                "musicSkipEnabled": false,
+                "musicSkipSeconds": 15
+            ]
+            let changes: [JSONObject] = [
+                ["action": "music-start"],
+                ["action": "music-layout", "layout": "standard", "modernStyleEnabled": true],
+                ["action": "music-layout", "layout": "priority", "appleStyleEnabled": true],
+                ["action": "music-layout", "layout": "priority", "backgroundEnabled": true],
+                ["action": "music-layout", "layout": "full", "appleStyleEnabled": true],
+                ["action": "music-lyrics", "translationEnabled": true, "phoneticEnabled": true],
+                ["action": "music-skip", "musicSkipEnabled": true, "musicSkipSeconds": 30],
+                ["action": "music-stop"],
+                ["action": "music-start"]
+            ]
+            try applyMusicChanges(&settings, changes)
+            try check(settings["musicEnabled"] as? Bool == true && configuredMusicLayout(settings) == "full" &&
+                      configuredModernMusicStyle(settings) && configuredAppleMusicStyle(settings, for: "full") &&
+                      configuredAppleMusicStyle(settings, for: "priority") && configuredMusicBackground(settings, for: "priority") &&
+                      settings["musicTranslationEnabled"] as? Bool == true && settings["musicPhoneticEnabled"] as? Bool == true &&
+                      configuredMusicSkip(settings) == (true, 30), "批量音乐设置按顺序应用并保留独立偏好")
+            try check(settings["publicURL"] as? String == "https://display.example.com" && settings["dashboardEnabled"] as? Bool == true,
+                      "批量音乐设置不改动其他配置")
+
+            let original = settings
+            try rejects("批量中途遇到无效音乐设置时整体拒绝") {
+                try applyMusicChanges(&settings, [
+                    ["action": "music-layout", "layout": "standard", "modernStyleEnabled": false],
+                    ["action": "music-skip", "musicSkipEnabled": true, "musicSkipSeconds": 10]
+                ])
+            }
+            try check(NSDictionary(dictionary: settings).isEqual(to: original), "无效音乐设置不产生部分写入")
+            try rejects("批量中途遇到非音乐操作时整体拒绝") {
+                try applyMusicChanges(&settings, [
+                    ["action": "music-layout", "layout": "standard"],
+                    ["action": "dashboard-start"]
+                ])
+            }
+            try check(NSDictionary(dictionary: settings).isEqual(to: original), "非音乐操作不产生部分写入")
+
+            try rejects("批量音乐设置不能少于一条") { try applyMusicChanges(&settings, []) }
+            let startChange: JSONObject = ["action": "music-start"]
+            let tooMany = Array(repeating: startChange, count: 33)
+            try rejects("批量音乐设置不能超过三十二条") { try applyMusicChanges(&settings, tooMany) }
+            let stopChange: JSONObject = ["action": "music-stop"]
+            let maxBatch = Array(repeating: stopChange, count: 32)
+            try applyMusicChanges(&settings, maxBatch)
+            try check(settings["musicEnabled"] as? Bool == false, "三十二条音乐设置可以完整应用")
+        }
+        do {
             try check(configuredMusicSkip([:]) == (false, 15), "升级默认关闭快退快进，首次选择 15 秒")
             for seconds in [5, 15, 30] {
                 for enabled in [false, true] {

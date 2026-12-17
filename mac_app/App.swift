@@ -59,6 +59,8 @@ struct PairedScreen: Identifiable {
     @Published var busy = false
     @Published var message = ""
     @Published var failed = false
+    private var pendingMusicChanges: [[String: Any]] = []
+    private(set) var musicSaveTask: Task<Void, Never>?
 
     nonisolated static func request(_ payload: [String: Any]) throws -> [String: Any] {
         let process = Process(), input = Pipe(), output = Pipe()
@@ -83,7 +85,10 @@ struct PairedScreen: Identifiable {
 
     func perform(_ payload: [String: Any], success: String = "", completion: (([String: Any]) -> Void)? = nil) async {
         guard !busy else { return }
-        busy = true; failed = false; message = "正在处理…"
+        busy = true
+        // 刷新和其他设置也会读写同一份配置，等已点选的音乐设置落盘后再操作。
+        await musicSaveTask?.value
+        failed = false; message = "正在处理…"
         do {
             let result = try await Task.detached { try Self.request(payload) }.value
             completion?(result)
@@ -95,21 +100,25 @@ struct PairedScreen: Identifiable {
         busy = false
     }
 
+    private func applyMusicStatus(_ result: [String: Any]) {
+        musicEnabled = result["musicEnabled"] as? Bool ?? false
+        musicLayout = result["musicLayout"] as? String ?? "standard"
+        musicModernStyleEnabled = result["musicModernStyleEnabled"] as? Bool ?? false
+        musicModernBackgroundEnabled = result["musicModernBackgroundEnabled"] as? Bool ?? false
+        musicAppleStyleEnabled = result["musicAppleStyleEnabled"] as? Bool ?? false
+        musicPriorityAppleStyleEnabled = result["musicPriorityAppleStyleEnabled"] as? Bool ?? false
+        musicPriorityBackgroundEnabled = result["musicPriorityBackgroundEnabled"] as? Bool ?? false
+        musicSkipEnabled = result["musicSkipEnabled"] as? Bool ?? false
+        musicSkipSeconds = result["musicSkipSeconds"] as? Int ?? 15
+        suppressFullMusicAttention = result["suppressFullMusicAttention"] as? Bool ?? false
+        musicTranslationEnabled = result["musicTranslationEnabled"] as? Bool ?? false
+        musicPhoneticEnabled = result["musicPhoneticEnabled"] as? Bool ?? false
+    }
+
     func refresh() async {
         await perform(["action": "status"]) { result in
             self.dashboard = result["dashboard"] as? String ?? "未知"
-            self.musicEnabled = result["musicEnabled"] as? Bool ?? false
-            self.musicLayout = result["musicLayout"] as? String ?? "standard"
-            self.musicModernStyleEnabled = result["musicModernStyleEnabled"] as? Bool ?? false
-            self.musicModernBackgroundEnabled = result["musicModernBackgroundEnabled"] as? Bool ?? false
-            self.musicAppleStyleEnabled = result["musicAppleStyleEnabled"] as? Bool ?? false
-            self.musicPriorityAppleStyleEnabled = result["musicPriorityAppleStyleEnabled"] as? Bool ?? false
-            self.musicPriorityBackgroundEnabled = result["musicPriorityBackgroundEnabled"] as? Bool ?? false
-            self.musicSkipEnabled = result["musicSkipEnabled"] as? Bool ?? false
-            self.musicSkipSeconds = result["musicSkipSeconds"] as? Int ?? 15
-            self.suppressFullMusicAttention = result["suppressFullMusicAttention"] as? Bool ?? false
-            self.musicTranslationEnabled = result["musicTranslationEnabled"] as? Bool ?? false
-            self.musicPhoneticEnabled = result["musicPhoneticEnabled"] as? Bool ?? false
+            self.applyMusicStatus(result)
             self.musicLogin = result["musicLogin"] as? Bool ?? false
             self.appLogin = result["appLogin"] as? Bool ?? false
             let address = result["publicURL"] as? String ?? ""
@@ -133,54 +142,80 @@ struct PairedScreen: Identifiable {
         if !failed { await refresh() }
     }
 
-    func setMusicLayout(_ layout: String) async {
-        await perform(["action": "music-layout", "layout": layout], success: "音乐布局已更新") { _ in
-            self.musicLayout = layout
+    // 先更新选中态。后台串行保存，等待心跳期间的点击按原顺序合并到下一批。
+    private func saveMusicChange(_ change: [String: Any]) {
+        pendingMusicChanges.append(change)
+        guard musicSaveTask == nil else { return }
+        failed = false; message = ""
+        musicSaveTask = Task {
+            defer { musicSaveTask = nil }
+            var failure: String?
+            while !pendingMusicChanges.isEmpty {
+                let changes = Array(pendingMusicChanges.prefix(32))
+                pendingMusicChanges.removeFirst(changes.count)
+                do {
+                    _ = try await Task.detached {
+                        try Self.request(["action": "music-changes", "changes": changes])
+                    }.value
+                } catch {
+                    failure = (error as NSError).domain
+                }
+                guard let failure, pendingMusicChanges.isEmpty else { continue }
+                // 心跳失败时配置可能已写入。只在没有新点击时采用回读，避免旧结果覆盖新选择。
+                let status = try? await Task.detached { try Self.request(["action": "status"]) }.value
+                guard pendingMusicChanges.isEmpty else { continue }
+                if let status { applyMusicStatus(status) }
+                failed = true
+                message = status == nil ? "无法确认音乐设置，请刷新同步状态。" : failure
+            }
         }
     }
 
-    func setModernMusicStyle(_ enabled: Bool) async {
-        guard musicLayout == "standard" else { return }
-        await perform(["action": "music-layout", "layout": "standard", "modernStyleEnabled": enabled], success: "音乐样式已更新") { _ in
-            self.musicModernStyleEnabled = enabled
-        }
+    func setMusicEnabled(_ enabled: Bool) {
+        musicEnabled = enabled
+        saveMusicChange(["action": enabled ? "music-start" : "music-stop"])
     }
 
-    func setAppleMusicStyle(_ enabled: Bool, for layout: String) async {
-        guard layout == musicLayout else { return }
-        await perform(["action": "music-layout", "layout": layout, "appleStyleEnabled": enabled], success: "音乐样式已更新") { _ in
-            if layout == "priority" { self.musicPriorityAppleStyleEnabled = enabled }
-            else { self.musicAppleStyleEnabled = enabled }
-        }
+    func setMusicLayout(_ layout: String) {
+        musicLayout = layout
+        saveMusicChange(["action": "music-layout", "layout": layout])
     }
 
-    func setMusicBackground(_ enabled: Bool, for layout: String) async {
+    func setMusicStyle(_ enabled: Bool, for layout: String) {
+        guard musicLayout == layout else { return }
+        switch layout {
+        case "standard": musicModernStyleEnabled = enabled
+        case "priority": musicPriorityAppleStyleEnabled = enabled
+        case "full": musicAppleStyleEnabled = enabled
+        default: return
+        }
+        let key = layout == "standard" ? "modernStyleEnabled" : "appleStyleEnabled"
+        saveMusicChange(["action": "music-layout", "layout": layout, key: enabled])
+    }
+
+    func setMusicBackground(_ enabled: Bool, for layout: String) {
         guard layout == musicLayout, (layout == "standard" && musicModernStyleEnabled) ||
               (layout == "priority" && musicPriorityAppleStyleEnabled) else { return }
-        await perform(["action": "music-layout", "layout": layout, "backgroundEnabled": enabled], success: "音乐背景色已更新") { _ in
-            if layout == "standard" { self.musicModernBackgroundEnabled = enabled }
-            else { self.musicPriorityBackgroundEnabled = enabled }
-        }
+        if layout == "standard" { musicModernBackgroundEnabled = enabled }
+        else { musicPriorityBackgroundEnabled = enabled }
+        saveMusicChange(["action": "music-layout", "layout": layout, "backgroundEnabled": enabled])
     }
 
-    func setMusicSkip(enabled: Bool, seconds: Int) async {
-        await perform(["action": "music-skip", "musicSkipEnabled": enabled, "musicSkipSeconds": seconds], success: "快退与快进设置已更新") { _ in
-            self.musicSkipEnabled = enabled
-            self.musicSkipSeconds = seconds
-        }
+    func setMusicSkip(enabled: Bool, seconds: Int) {
+        musicSkipEnabled = enabled
+        musicSkipSeconds = seconds
+        saveMusicChange(["action": "music-skip", "musicSkipEnabled": enabled, "musicSkipSeconds": seconds])
     }
 
-    func setSuppressFullMusicAttention(_ enabled: Bool) async {
+    func setSuppressFullMusicAttention(_ enabled: Bool) {
         guard musicLayout == "full" else { return }
-        await perform(["action": "music-layout", "layout": "full", "suppressFullMusicAttention": enabled], success: "任务提醒设置已更新") { _ in
-            self.suppressFullMusicAttention = enabled
-        }
+        suppressFullMusicAttention = enabled
+        saveMusicChange(["action": "music-layout", "layout": "full", "suppressFullMusicAttention": enabled])
     }
 
-    func setMusicLyrics(translation: Bool, phonetic: Bool) async {
-        await perform(["action": "music-lyrics", "translationEnabled": translation, "phoneticEnabled": phonetic], success: "歌词显示已更新") { _ in
-            self.musicTranslationEnabled = translation; self.musicPhoneticEnabled = phonetic
-        }
+    func setMusicLyrics(translation: Bool, phonetic: Bool) {
+        musicTranslationEnabled = translation; musicPhoneticEnabled = phonetic
+        saveMusicChange(["action": "music-lyrics", "translationEnabled": translation, "phoneticEnabled": phonetic])
     }
 
     func loadScreens() async {
@@ -233,7 +268,7 @@ struct PairedScreen: Identifiable {
 
 struct ControlView: View {
     @Environment(\.openWindow) private var openWindow
-    @StateObject private var model = ControlModel()
+    @ObservedObject var model: ControlModel
     @ViewState private var section = "服务"
     @ViewState private var editingID: String?
     @ViewState private var name = ""
@@ -262,6 +297,7 @@ struct ControlView: View {
             .navigationSplitViewColumnWidth(170)
             .disabled(model.busy)
         } detail: {
+            let hideStatus = section == "音乐" && model.message.isEmpty
             VStack(alignment: .leading, spacing: section == "音乐" ? 12 : 20) {
                 HStack {
                     VStack(alignment: .leading, spacing: 6) {
@@ -294,11 +330,16 @@ struct ControlView: View {
                         }.padding(2)
                     }
                 }
-                Text(section == "关于" ? "" : model.message).font(.callout)
-                    .foregroundStyle(model.failed ? Color.red : Color.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
-                    .accessibilityLabel(model.message)
-            }.padding(28).disabled(model.busy)
+                if !hideStatus {
+                    Text(section == "关于" ? "" : model.message).font(.callout)
+                        .foregroundStyle(model.failed ? Color.red : Color.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
+                        .accessibilityLabel(model.message)
+                }
+            }
+            .padding([.horizontal, .top], 28)
+            .padding(.bottom, hideStatus ? 6 : 28)
+            .disabled(model.busy)
         }
         .frame(minWidth: 820, minHeight: 620)
         .onAppear {
@@ -356,7 +397,7 @@ struct ControlView: View {
         Toggle("背景跟随封面变色", isOn: Binding(get: {
             layout == "standard" ? model.musicModernBackgroundEnabled : model.musicPriorityBackgroundEnabled
         }, set: { enabled in
-            Task { await model.setMusicBackground(enabled, for: layout) }
+            model.setMusicBackground(enabled, for: layout)
         }))
         .help("标准和音乐优先分别保存背景设置。")
     }
@@ -367,7 +408,7 @@ struct ControlView: View {
             Spacer()
             if model.musicSkipEnabled {
                 Picker("每次跳转", selection: Binding(get: { model.musicSkipSeconds }, set: { seconds in
-                    Task { await model.setMusicSkip(enabled: true, seconds: seconds) }
+                    model.setMusicSkip(enabled: true, seconds: seconds)
                 })) {
                     ForEach([5, 15, 30], id: \.self) { seconds in
                         Text("\(seconds) 秒").tag(seconds)
@@ -377,7 +418,7 @@ struct ControlView: View {
                 .help("每次跳转的时长。暂停时跳转会保持暂停。")
             }
             Toggle("显示快退和快进按钮", isOn: Binding(get: { model.musicSkipEnabled }, set: { enabled in
-                Task { await model.setMusicSkip(enabled: enabled, seconds: model.musicSkipSeconds) }
+                model.setMusicSkip(enabled: enabled, seconds: model.musicSkipSeconds)
             }))
             .labelsHidden()
         }
@@ -388,45 +429,36 @@ struct ControlView: View {
         Form {
             Section {
                 Toggle("启用音乐同步", isOn: Binding(get: { model.musicEnabled }, set: { enabled in
-                    Task { await model.service(enabled ? "music-start" : "music-stop") }
+                    model.setMusicEnabled(enabled)
                 }))
                 .fontWeight(.semibold)
                 .help("同步到公网和局域网看板。关闭后看板只显示任务，保留布局，不影响 Mac 播放。")
             }
             Section("布局与样式") {
                 MusicLayoutPicker(model: model)
-                if model.musicLayout == "standard" {
-                    MusicStylePicker(model: model)
-                    if model.musicModernStyleEnabled { musicBackgroundSettings(for: "standard") }
+                MusicStylePicker(model: model)
+                if model.musicLayout == "standard" && model.musicModernStyleEnabled {
+                    musicBackgroundSettings(for: "standard")
                 }
-                if model.musicLayout == "full" || model.musicLayout == "priority" {
-                    let layout = model.musicLayout
-                    let appleStyle = Binding(get: {
-                        layout == "priority" ? model.musicPriorityAppleStyleEnabled : model.musicAppleStyleEnabled
-                    }, set: { enabled in
-                        Task { await model.setAppleMusicStyle(enabled, for: layout) }
-                    })
-                    Toggle("Apple Music 样式", isOn: appleStyle)
-                        .help("适用于所有播放器。音乐优先和全屏音乐分别保存样式。")
-                    if appleStyle.wrappedValue {
-                        if layout == "priority" { musicBackgroundSettings(for: layout) }
-                        musicSkipSettings
-                    }
+                if (model.musicLayout == "priority" && model.musicPriorityAppleStyleEnabled) ||
+                    (model.musicLayout == "full" && model.musicAppleStyleEnabled) {
+                    if model.musicLayout == "priority" { musicBackgroundSettings(for: "priority") }
+                    musicSkipSettings
                 }
                 if model.musicLayout == "full" {
                     Toggle("隐藏「需要我」弹窗", isOn: Binding(get: { model.suppressFullMusicAttention }, set: { enabled in
-                        Task { await model.setSuppressFullMusicAttention(enabled) }
+                        model.setSuppressFullMusicAttention(enabled)
                     }))
                     .help("全屏音乐页只亮蓝灯，返回工作看板时仍会弹出待处理的问题。")
                 }
             }
             Section("歌词") {
                 Toggle("显示翻译", isOn: Binding(get: { model.musicTranslationEnabled }, set: { enabled in
-                    Task { await model.setMusicLyrics(translation: enabled, phonetic: model.musicPhoneticEnabled) }
+                    model.setMusicLyrics(translation: enabled, phonetic: model.musicPhoneticEnabled)
                 }))
                 .help("可与发音同时显示。使用 Apple Music 时，在“音乐”中打开歌词可加载译文。")
                 Toggle("显示发音", isOn: Binding(get: { model.musicPhoneticEnabled }, set: { enabled in
-                    Task { await model.setMusicLyrics(translation: model.musicTranslationEnabled, phonetic: enabled) }
+                    model.setMusicLyrics(translation: model.musicTranslationEnabled, phonetic: enabled)
                 }))
                 .help("可与翻译同时显示。使用 Apple Music 时，在“音乐”中打开歌词可加载发音。")
             }
@@ -805,6 +837,8 @@ struct PublicAddressEditor: View {
 }
 
 @MainActor final class ControlAppDelegate: NSObject, NSApplicationDelegate {
+    let model = ControlModel()
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         WindowDockState.shared.start(inBackground: CommandLine.arguments.contains("--background"))
         AppUpdater.shared.start()
@@ -823,8 +857,9 @@ struct PublicAddressEditor: View {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        // 先卸载 launchd 服务再退出，防止 KeepAlive 留下没有控制入口的后台。
+        // 等待最后的设置写入，再卸载 launchd 服务，避免保存操作在退出后重启后台。
         Task {
+            await model.musicSaveTask?.value
             do {
                 _ = try await Task.detached { try ControlModel.request(["action": "service-stop"]) }.value
                 sender.reply(toApplicationShouldTerminate: true)
@@ -866,7 +901,7 @@ struct ControlMenu: View {
     @NSApplicationDelegateAdaptor(ControlAppDelegate.self) private var delegate
     init() { ControlAppInstance.acquireOrExit() }
     var body: some Scene {
-        Window("iPad 控制台", id: "main") { ControlView() }
+        Window("iPad 控制台", id: "main") { ControlView(model: delegate.model) }
             .defaultSize(width: 900, height: 680)
             .commands { AboutCommands() }
         Window("关于 iPad 控制台", id: "about") { AboutView().padding(28).frame(width: 500) }

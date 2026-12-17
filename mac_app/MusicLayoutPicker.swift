@@ -1,27 +1,36 @@
 import SwiftUI
 
+private extension ControlModel {
+    // 两组预览都要读取目标布局的偏好，即使当前选中的是其他布局或简洁样式。
+    func previewStyle(for layout: String) -> (cover: Bool, background: Bool) {
+        switch layout {
+        case "priority": return (musicPriorityAppleStyleEnabled, musicPriorityBackgroundEnabled)
+        case "full": return (musicAppleStyleEnabled, true)
+        default: return (musicModernStyleEnabled, musicModernBackgroundEnabled)
+        }
+    }
+}
+
 struct MusicLayoutPicker: View {
     @ObservedObject var model: ControlModel
 
     var body: some View {
         HStack(spacing: 14) {
-            option("standard", "标准", "任务在上，音乐在下", cover: model.musicModernStyleEnabled,
-                   background: model.musicModernBackgroundEnabled)
-            option("priority", "音乐优先", "音乐在上，任务在下", cover: model.musicPriorityAppleStyleEnabled,
-                   background: model.musicPriorityBackgroundEnabled)
-            option("full", "全屏音乐", "左右滑动切换任务页和音乐页", cover: model.musicAppleStyleEnabled,
-                   background: true)
+            option("standard", "标准", "任务在上，音乐在下")
+            option("priority", "音乐优先", "音乐在上，任务在下")
+            option("full", "全屏音乐", "左右滑动切换任务页和音乐页")
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("看板布局")
     }
 
-    private func option(_ layout: String, _ title: String, _ hint: String, cover: Bool, background: Bool) -> some View {
-        MusicPreviewButton(title: title, hint: hint, selected: model.musicLayout == layout) {
-            Task { await model.setMusicLayout(layout) }
+    private func option(_ layout: String, _ title: String, _ hint: String) -> some View {
+        let style = model.previewStyle(for: layout)
+        return MusicPreviewButton(title: title, hint: hint, selected: model.musicLayout == layout) {
+            model.setMusicLayout(layout)
         } preview: {
-            MusicLayoutPreview(layout: layout, cover: cover, colored: cover && background,
+            MusicLayoutPreview(layout: layout, cover: style.cover, colored: style.cover && style.background,
                                skip: model.musicSkipEnabled, translation: model.musicTranslationEnabled,
                                phonetic: model.musicPhoneticEnabled)
         }
@@ -35,21 +44,28 @@ struct MusicStylePicker: View {
         HStack(spacing: 14) {
             Text("音乐样式").fixedSize()
             Spacer(minLength: 0)
-            option("简洁", "歌词居中，播放控制分列两侧", modern: false)
-            option("现代", "左侧显示封面和播放控制，右侧显示歌词", modern: true)
+            option("简洁", "歌词居中，播放控制分列两侧", cover: false)
+            if model.musicLayout == "standard" {
+                option("现代", "左侧显示封面和播放控制，右侧显示歌词", cover: true)
+            } else {
+                option("Apple Music", "适用于所有播放器。音乐优先和全屏音乐分别保存样式。", cover: true)
+            }
         }
         .buttonStyle(.plain)
     }
 
-    private func option(_ title: String, _ hint: String, modern: Bool) -> some View {
-        MusicPreviewButton(title: title, hint: hint, selected: model.musicModernStyleEnabled == modern) {
-            Task { await model.setModernMusicStyle(modern) }
+    private func option(_ title: String, _ hint: String, cover: Bool) -> some View {
+        let layout = model.musicLayout
+        let style = model.previewStyle(for: layout)
+        return MusicPreviewButton(title: title, hint: hint, selected: style.cover == cover) {
+            model.setMusicStyle(cover, for: layout)
         } preview: {
-            MusicLayoutPreview(layout: "standard", cover: modern, colored: modern && model.musicModernBackgroundEnabled,
-                               skip: false, translation: model.musicTranslationEnabled,
+            MusicLayoutPreview(layout: layout, cover: cover, colored: cover && style.background,
+                               skip: model.musicSkipEnabled, translation: model.musicTranslationEnabled,
                                phonetic: model.musicPhoneticEnabled, playerOnly: true)
         }
-        .frame(maxWidth: 240)
+        // 全屏预览保留横屏比例，宽度与小窗口上方的布局卡片对齐。
+        .frame(maxWidth: layout == "full" ? 180 : 240)
     }
 }
 
@@ -97,15 +113,16 @@ private struct MusicLayoutPreview: View {
     let phonetic: Bool
     var playerOnly = false
 
-    private static let standardPlayer = CGRect(x: 6, y: 98, width: 228, height: 46)
-
     var body: some View {
-        // 两组预览共用同一套绘制坐标。样式选择只放大标准布局的播放器，便于比较封面和歌词位置。
-        let viewport = playerOnly ? Self.standardPlayer : CGRect(x: 0, y: 0, width: 240, height: 150)
+        let standard = layout == "standard", full = layout == "full"
+        let dashboard = CGRect(x: 0, y: 0, width: 240, height: 150)
+        // 两组预览共用同一套坐标。样式选择仅截取播放器，全屏页保留任务灯。
+        let panel = full ? dashboard : standard ? CGRect(x: 6, y: 98, width: 228, height: 46)
+            : CGRect(x: 6, y: 22, width: 228, height: 81)
+        let viewport = playerOnly ? panel : dashboard
         Canvas { context, size in
             context.scaleBy(x: size.width / viewport.width, y: size.height / viewport.height)
             context.translateBy(x: -viewport.minX, y: -viewport.minY)
-            let standard = layout == "standard", full = layout == "full"
             let dark = Color(white: 0.16)
             let ink = colored ? Color.white : dark
             let paper = Color(red: 0.93, green: 0.94, blue: 0.96)
@@ -152,10 +169,6 @@ private struct MusicLayoutPreview: View {
                 }
             }
 
-            // 标准布局的播放栏在底部。音乐优先按约 2:1 分配音乐和任务，全屏页仅保留任务灯。
-            let panel = full ? CGRect(x: 0, y: 0, width: 240, height: 150)
-                : standard ? Self.standardPlayer
-                : CGRect(x: 6, y: 22, width: 228, height: 81)
             let tint = Gradient(colors: [Color(red: 0.52, green: 0.27, blue: 0.39), .indigo, Color(red: 0.09, green: 0.14, blue: 0.32)])
             context.fill(Path(roundedRect: panel, cornerRadius: full ? 0 : 5), with: colored
                          ? .linearGradient(tint, startPoint: panel.origin, endPoint: CGPoint(x: 240, y: panel.maxY)) : .color(.white))

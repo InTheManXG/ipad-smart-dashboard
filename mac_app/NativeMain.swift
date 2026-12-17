@@ -160,23 +160,13 @@ func nativeDispatch(_ value: JSONObject) throws -> JSONObject {
     if ["key-save", "key-delete"].contains(action) {
         var body = value; body["action"] = action == "key-save" ? "save" : "delete"
         _ = try managedKeys(body)
-    } else if action == "music-skip" {
-        // 单独更新快退与快进，避免把当前布局或其他样式偏好写回旧值。
-        let skip = try validatedMusicSkip(value)
-        config["musicSkipEnabled"] = skip.enabled; config["musicSkipSeconds"] = skip.seconds
+    } else if ["music-changes", "music-layout", "music-lyrics", "music-skip", "music-start", "music-stop"].contains(action) {
+        // 保留单条音乐接口。连续点击只需写入一次配置、等待一次服务心跳。
+        let changes = action == "music-changes" ? (value["changes"] as? [JSONObject] ?? []) : [value]
+        try applyMusicChanges(&config, changes)
         try writeJSON(config, NativePaths.config); try installService(start: true)
-    } else if action == "music-lyrics" {
-        let options = try validatedLyricOptions(value)
-        config["musicTranslationEnabled"] = options.translation; config["musicPhoneticEnabled"] = options.phonetic
-        try writeJSON(config, NativePaths.config); try installService(start: true)
-        Thread.sleep(forTimeInterval: 1.2)
-    } else if action == "music-layout" {
-        try updateMusicLayout(&config, value)
-        try writeJSON(config, NativePaths.config); try installService(start: true)
-        // 仅保存布局，不改变音乐启用状态；已有后台下一轮读取后同步所有网页。
-        Thread.sleep(forTimeInterval: 1.2)
-    } else if ["dashboard-start", "dashboard-stop", "music-start", "music-stop"].contains(action) {
-        config[action.hasPrefix("dashboard") ? "dashboardEnabled" : "musicEnabled"] = action.hasSuffix("start")
+    } else if ["dashboard-start", "dashboard-stop"].contains(action) {
+        config["dashboardEnabled"] = action == "dashboard-start"
         try writeJSON(config, NativePaths.config); try installService(start: true)
         // 等待服务下一轮读回设置，避免界面立即刷新时显示旧状态。
         Thread.sleep(forTimeInterval: 1.2)
