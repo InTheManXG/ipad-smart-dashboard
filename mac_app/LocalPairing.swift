@@ -114,9 +114,13 @@ final class LocalPairing {
         expires = now + 600
     }
     func current(now: TimeInterval = Date().timeIntervalSince1970) -> String {
+        currentCode(now: now).code
+    }
+    // 配对完成会立即换码，弹窗的码和倒计时必须来自同一轮。
+    func currentCode(now: TimeInterval = Date().timeIntervalSince1970) -> (code: String, expiresAt: TimeInterval) {
         lock.lock(); defer { lock.unlock() }
         if expires <= now { rotate(now) }
-        return code
+        return (code, expires)
     }
     private func signature(_ payload: String) -> String {
         HMAC<SHA256>.authenticationCode(for: Data(payload.utf8), using: key).map { String(format: "%02x", $0) }.joined()

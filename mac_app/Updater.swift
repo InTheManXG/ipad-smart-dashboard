@@ -75,43 +75,77 @@ import SwiftUI
 
 struct AboutView: View {
     @ObservedObject private var updater = AppUpdater.shared
+    @ViewState private var copied = false
+    @ViewState private var showingLicense = false
+    private var release: String { "\(updater.version) (\(updater.build))" }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 24) {
-            HStack(spacing: 18) {
-                Image(nsImage: NSApplication.shared.applicationIconImage).resizable().frame(width: 80, height: 80)
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("iPad 控制台").font(.title.bold())
-                    Text("版本 \(updater.version)（\(updater.build)）").foregroundStyle(.secondary).textSelection(.enabled)
-                    Text("连接你的 Mac 与网页看板").foregroundStyle(.secondary)
-                }
-            }
-            GroupBox {
-                VStack(alignment: .leading, spacing: 14) {
-                    Label(updater.status, systemImage: updater.availableVersion == nil ? "arrow.triangle.2.circlepath" : "arrow.down.circle.fill")
-                        .font(.headline).textSelection(.enabled)
-                    if let lastChecked = updater.lastChecked {
-                        Text("上次检查：\(lastChecked.formatted(date: .abbreviated, time: .shortened))")
-                            .font(.caption).foregroundStyle(.secondary)
+        VStack(spacing: 26) {
+            VStack(spacing: 8) {
+                Image(nsImage: NSApplication.shared.applicationIconImage)
+                    .resizable().frame(width: 108, height: 108).accessibilityHidden(true)
+                Text("iPad 控制台").font(.system(size: 22, weight: .bold))
+                HStack(spacing: 10) {
+                    Text("版本 \(release)").textSelection(.enabled)
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        copied = NSPasteboard.general.setString("iPad 控制台 " + release, forType: .string)
+                    } label: {
+                        Label("复制版本信息", systemImage: copied ? "checkmark" : "doc.on.doc")
                     }
-                    HStack {
-                        if updater.availableVersion != nil {
-                            Button("更新并重启…") { updater.install() }.buttonStyle(.borderedProminent).disabled(!updater.canCheck)
-                        }
+                    .labelStyle(.iconOnly).buttonStyle(.plain).help("复制版本信息")
+                    .task(id: copied) {
+                        guard copied else { return }
+                        try? await Task.sleep(nanoseconds: 1_800_000_000)
+                        copied = false
+                    }
+                }.foregroundStyle(.secondary)
+            }
+            VStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    SettingsIcon("arrow.triangle.2.circlepath", color: .blue)
+                    Text(updater.status).font(.headline).textSelection(.enabled)
+                        .help(updater.lastChecked.map { "上次检查 " + $0.formatted(date: .abbreviated, time: .shortened) } ?? updater.status)
+                    Spacer()
+                    if updater.availableVersion != nil {
+                        Button("更新并重启…") { updater.install() }.buttonStyle(.borderedProminent).disabled(!updater.canCheck)
+                    } else {
                         Button("检查更新") { updater.check() }.disabled(!updater.canCheck)
                     }
-                    Toggle("自动检查正式发行版", isOn: $updater.automaticChecks)
-                    Text("发现新版本时提示；确认安装后自动替换并重新启动。配置、Key 和配对会保留。")
-                        .font(.callout).foregroundStyle(.secondary)
-                }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
-            }
-            HStack(spacing: 20) {
+                }.frame(minHeight: 66)
+                Divider()
+                HStack(spacing: 12) {
+                    SettingsIcon("clock", color: .gray)
+                    Text("自动检查更新").font(.system(size: 15, weight: .medium))
+                    Spacer()
+                    Toggle("自动检查更新", isOn: $updater.automaticChecks)
+                        .toggleStyle(.switch).labelsHidden().help("仅检查正式版，安装前会征求确认。")
+                }.frame(minHeight: 66)
+            }.padding(.horizontal, 16).settingsCard()
+            HStack(spacing: 24) {
                 Link("GitHub 项目", destination: URL(string: "https://github.com/InTheManXG/ipad-smart-dashboard")!)
-                Link("发行记录", destination: URL(string: "https://github.com/InTheManXG/ipad-smart-dashboard/releases")!)
+                Link("更新日志", destination: URL(string: "https://github.com/InTheManXG/ipad-smart-dashboard/releases")!)
+                Button("开源许可") { showingLicense = true }.buttonStyle(.link)
             }
-            Text("开源软件 · MIT License").font(.caption).foregroundStyle(.secondary)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity)
         .task { updater.start() }
+        .sheet(isPresented: $showingLicense) {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("开源许可").font(.title2.bold())
+                ScrollView {
+                    Text(licenseText).font(.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                Button("完成") { showingLicense = false }.keyboardShortcut(.defaultAction)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }.padding(24).frame(width: 510, height: 440)
+        }
+    }
+
+    private var licenseText: String {
+        ["LICENSE", "THIRD_PARTY_NOTICES.md", "MediaAdapter/LICENSE", "Sparkle-LICENSE"].compactMap { name -> String? in
+            guard let file = Bundle.main.resourceURL?.appendingPathComponent(name) else { return nil }
+            return try? String(contentsOf: file, encoding: .utf8)
+        }.joined(separator: "\n\n")
     }
 }

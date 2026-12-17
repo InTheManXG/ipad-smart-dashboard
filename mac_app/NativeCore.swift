@@ -341,14 +341,18 @@ func validatePublicAddress(_ address: String) throws -> String {
     return base.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
 }
 func pairingStart() throws -> JSONObject {
+    // 首次打开“添加设备”可能与后台注册同时发生，两者必须使用同一个设备身份。
+    let fd = open(NativePaths.data.appendingPathComponent("registration.lock").path, O_CREAT | O_RDWR, 0o600)
+    guard fd >= 0 else { throw ControlError("无法读取设备注册状态") }
+    defer { close(fd) }
+    guard flock(fd, LOCK_EX) == 0 else { throw ControlError("无法锁定设备注册状态") }
     let target = try PairingConnection(config: configuration())
     let token = try target.token() ?? (UUID().uuidString.lowercased() + UUID().uuidString.lowercased())
     let body: JSONObject = ["deviceId": try target.deviceID(), "deviceToken": token, "name": Host.current().localizedName ?? "Mac App"]
     guard let result = try HTTPFetch.request(target.url("api/pairing/register"), token: token, body: body, header: "X-Device-Token") as? JSONObject else { throw ControlError("配对服务返回无效数据") }
     if try target.token() == nil { try Secrets.set(target.account("device-token"), token) }
-    if result["paired"] as? Bool == true { return result }
-    guard let code = try? HTTPFetch.request(target.url("api/pairing/code"), token: token, body: JSONObject(), header: "X-Device-Token") as? JSONObject else { return result }
-    return code
+    // 注册只维护设备身份。仅用户添加设备时签发新码，避免后台使弹窗内的码失效。
+    return result
 }
 func pairingNewCode() throws -> JSONObject {
     if try PairingConnection(config: configuration()).token() == nil { _ = try pairingStart() }

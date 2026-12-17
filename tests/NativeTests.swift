@@ -1059,7 +1059,10 @@ import Darwin
 
         let local = LocalPairing(secret: "isolated-test")
         let code = local.current(now: 1000)
+        let firstCode = local.currentCode(now: 1000.5)
+        try check(firstCode.code == code && firstCode.expiresAt == 1600, "查看配对码不会续期")
         let paired = local.complete(code, now: 1001)
+        try check(local.currentCode(now: 1002).expiresAt == 1601, "配对成功后新码倒计时重新开始")
         let session = paired.1["token"] as! String
         try check(paired.0 == 200 && local.authorized(session, now: 1002), "离线本地配对")
         try check(local.complete(code, now: 1002).0 == 401, "配对码只可使用一次")
@@ -1070,6 +1073,7 @@ import Darwin
         let expiring = LocalPairing(secret: "expiry")
         let oldCode = expiring.current(now: 1000)
         try check(expiring.complete(oldCode, now: 1600).0 == 401, "配对码过期")
+        try check(expiring.currentCode(now: 1600).expiresAt == 2200, "到期后读取新一轮局域网配对码")
         for _ in 0..<9 { _ = expiring.complete("INVALID!", now: 1601) }
         try check(expiring.complete("INVALID!", now: 1601).0 == 429, "本地配对限流")
         let screensPath = root.appendingPathComponent("local-screens.json")
@@ -1856,6 +1860,30 @@ import Darwin
         guard let usagePort = usageServer.listener.port else { throw ControlError("额度测试监听失败") }
         _ = try keyStore.saveStation(["type": "sub2api", "name": "本机测试", "url": "http://127.0.0.1:\(usagePort.rawValue)", "confirmAddressChange": true])
         try check(try number(keyStore.usage(keyID, force: true)["remaining"]) == 42, "实际额度请求使用所填地址、正确路径与鉴权")
+        do {
+            let request: JSONObject = ["action": "key-usage", "id": keyID]
+            try rejects("中转站关闭时禁止从控制台查询额度") { _ = try keyStore.remainingBalance(request) { false } }
+            try rejects("控制台额度查询不可提供地址或凭据") {
+                _ = try keyStore.remainingBalance(["action": "key-usage", "id": keyID, "url": "https://example.com", "key": "ignored"]) { true }
+            }
+            try rejects("控制台额度查询要求已配置的 Key") {
+                _ = try keyStore.remainingBalance(["action": "key-usage", "id": UUID().uuidString.lowercased()]) { true }
+            }
+            let balance = try keyStore.remainingBalance(request) { true }
+            try check(Set(balance.keys) == ["remaining", "unit"] && number(balance["remaining"]) == 42 &&
+                      balance["unit"] as? String == "USD", "控制台只收到余额和币种，不包含密钥和其他站点信息")
+            let noAmount = try LocalHTTPServer(port: 0) { _ in
+                (200, "application/json", Data("{\"isValid\":true,\"remaining\":null,\"unit\":\"CNY\"}".utf8))
+            }
+            noAmount.start(); defer { noAmount.stop() }
+            let deadline = Date().addingTimeInterval(5)
+            while !noAmount.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.01) }
+            guard let port = noAmount.listener.port else { throw ControlError("无余额测试监听失败") }
+            _ = try keyStore.saveStation(["type": "sub2api", "name": "无余额", "url": "http://127.0.0.1:\(port.rawValue)", "confirmAddressChange": true])
+            let unknown = try keyStore.remainingBalance(request) { true }
+            try check(unknown["remaining"] is NSNull && unknown["unit"] as? String == "CNY", "未提供余额时保留未知状态")
+            _ = try keyStore.saveStation(["type": "sub2api", "name": "本机测试", "url": "http://127.0.0.1:\(usagePort.rawValue)", "confirmAddressChange": true])
+        }
         do {
             let off: JSONObject = ["relayKeysEnabled": false]
             let headers = ["x-pairing-token": webToken]

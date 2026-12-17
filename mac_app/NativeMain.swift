@@ -53,13 +53,14 @@ func nativeDispatch(_ value: JSONObject) throws -> JSONObject {
                                   "suppressFullMusicAttention": configuredSuppressFullMusicAttention(config),
                                   "musicTranslationEnabled": config["musicTranslationEnabled"] as? Bool ?? false, "musicPhoneticEnabled": config["musicPhoneticEnabled"] as? Bool ?? false,
                                   "appLogin": FileManager.default.fileExists(atPath: NativePaths.agents.appendingPathComponent("com.iamxg.ipad-control.plist").path)]
+        status["dashboardEnabled"] = config["dashboardEnabled"] as? Bool ?? true
         if let runtime = try? readJSON(NativePaths.data.appendingPathComponent("runtime.json")), Date().timeIntervalSince1970 - (number(runtime["updatedAt"]) ?? 0) < 8, serviceLoaded() {
             status["dashboard"] = runtime["dashboard"]; status["music"] = runtime["music"]
+            if config["dashboardEnabled"] as? Bool == false { status["dashboard"] = "已停止" }
             status["localPairingCode"] = runtime["localPairingCode"] ?? ""
+            status["localPairingExpiresAt"] = runtime["localPairingExpiresAt"] ?? 0
             if (runtime["publicURL"] as? String ?? "") == publicAddress(config) {
                 status["paired"] = runtime["paired"] as? Bool ?? false
-                status["pairingCode"] = runtime["pairingCode"] ?? NSNull()
-                status["pairingExpiresAt"] = runtime["pairingExpiresAt"] ?? NSNull()
             }
         }
         status["lanAddresses"] = lanAddresses()
@@ -68,6 +69,7 @@ func nativeDispatch(_ value: JSONObject) throws -> JSONObject {
     if action == "pairing-code" { return try pairingNewCode() }
     if action == "screens" {
         var result: JSONObject = ["localScreens": try LocalScreens(path: NativePaths.data.appendingPathComponent("local-screens.json")).list(), "publicScreens": [JSONObject]()]
+        if value["scope"] as? String == "local" { return result }
         if !publicAddress(config).isEmpty {
             do {
                 let origin = publicAddress(config)
@@ -145,6 +147,12 @@ func nativeDispatch(_ value: JSONObject) throws -> JSONObject {
         try ConsoleActions().delete(id); return ["ok": true]
     }
     if action == "keys" { return ["keys": try managedKeys(), "station": try LocalKeys().station() as Any? ?? NSNull()] }
+    if action == "key-usage" {
+        return try LocalKeys().remainingBalance(value) {
+            guard let current = try? configuration() else { return false }
+            return configuredDashboardFeatures(current).relayKeys
+        }
+    }
     if action == "station-save" { return try LocalKeys().saveStation(value) }
     if action == "verify" {
         let token = try displayToken(), base = URL(string: "http://127.0.0.1:18088")!

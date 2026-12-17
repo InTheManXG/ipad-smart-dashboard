@@ -92,6 +92,15 @@ final class LocalKeys {
         lock.lock(); defer { lock.unlock() }
         cache.removeAll()
     }
+    // 控制台只能通过已保存的 ID 查询。站点和凭据由后台读取，回包只携带余额与币种。
+    func remainingBalance(_ request: JSONObject, stillEnabled: () -> Bool) throws -> JSONObject {
+        guard Set(request.keys) == ["action", "id"], let id = request["id"] as? String,
+              UUID(uuidString: id) != nil else { throw ControlError("Key 标识不正确") }
+        guard stillEnabled() else { throw ControlError("中转站 Key 已停用") }
+        let result = try usage(id, force: true, stillEnabled: stillEnabled)
+        guard result["error"] == nil else { throw ControlError("额度查询失败") }
+        return ["remaining": result["remaining"] ?? NSNull(), "unit": result["unit"] ?? ""]
+    }
     func usage(_ id: String, force: Bool, stillEnabled: () -> Bool = { true }) throws -> JSONObject {
         let url = try usageURL()
         lock.lock()
@@ -453,17 +462,16 @@ final class NativeBackend {
         // 公网不可用不能阻塞本地监听、采集和 App 状态刷新。
         Thread.detachNewThread {
             var pairing: JSONObject = ["paired": false]
+            var registered = false
             while true {
                 // 自建常驻线程按轮排空临时对象，避免 JSON、网络及管道对象累积到线程退出。
                 autoreleasepool {
                     do {
-                        if pairing["paired"] as? Bool == true { pairing = try pairingStatus() }
-                        else if (number(pairing["expiresAt"]) ?? 0) <= Date().timeIntervalSince1970 { pairing = try pairingStart() }
-                        else {
-                            let current = try pairingStatus()
-                            if current["paired"] as? Bool == true { pairing = current }
+                        if !publicAddress(try configuration()).isEmpty {
+                            pairing = try registered ? pairingStatus() : pairingStart()
+                            registered = true
                         }
-                    } catch { }
+                    } catch { registered = false }
                     self.lock.lock(); self.cloudPairing = pairing; self.lock.unlock()
                 }
                 Thread.sleep(forTimeInterval: 10)
@@ -524,10 +532,10 @@ final class NativeBackend {
                 lock.lock(); let pairing = cloudPairing; lock.unlock()
                 var runtime: JSONObject = ["dashboard": server?.isRunning == true ? "运行中" : "已停止或端口被占用", "listenerError": listenerError, "music": music.isEnabled() ? "运行中" : "已停止", "updatedAt": Date().timeIntervalSince1970]
                 runtime["publicURL"] = publicAddress(config)
-                runtime["localPairingCode"] = localPairing.current()
+                let localCode = localPairing.currentCode()
+                runtime["localPairingCode"] = localCode.code
+                runtime["localPairingExpiresAt"] = localCode.expiresAt
                 runtime["paired"] = pairing["paired"] as? Bool ?? false
-                runtime["pairingCode"] = pairing["code"] ?? NSNull()
-                runtime["pairingExpiresAt"] = pairing["expiresAt"] ?? NSNull()
                 try writeJSON(runtime, NativePaths.data.appendingPathComponent("runtime.json"))
             }
             Thread.sleep(forTimeInterval: 1)
