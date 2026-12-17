@@ -544,13 +544,16 @@ struct ControlView: View {
         }
     }
 
+    private static let settingsTitle = Font.system(size: 16, weight: .semibold)
+    private static let settingsLabel = Font.system(size: 15, weight: .medium)
+
     private var services: some View {
         VStack(alignment: .leading, spacing: 26) {
             VStack(alignment: .leading, spacing: 11) {
                 Text("本地服务").font(.title3.bold())
                 HStack(spacing: 14) {
                     SettingsIcon("wifi", color: .blue, large: true)
-                    Text("局域网看板").font(.system(size: 16, weight: .semibold))
+                    Text("局域网看板").font(Self.settingsTitle)
                     Spacer()
                     if !model.changingDashboard {
                         SettingsStatus(model.dashboard, active: model.dashboard == "运行中")
@@ -578,7 +581,7 @@ struct ControlView: View {
                         serviceToggle("app-login", "自动打开控制台", model.appLogin, pending: model.isWorking("app-login"))
                             .help("登录 Mac 后打开管理窗口。关闭窗口时后台继续运行。")
                     }.frame(minHeight: 66)
-                }.font(.system(size: 15, weight: .medium)).padding(.horizontal, 16).settingsCard()
+                }.font(Self.settingsLabel).padding(.horizontal, 16).settingsCard()
             }
         }
     }
@@ -621,10 +624,10 @@ struct ControlView: View {
                 Toggle("启用音乐同步", isOn: Binding(get: { model.musicEnabled }, set: { enabled in
                     model.setMusicEnabled(enabled)
                 }))
-                .fontWeight(.semibold)
+                .font(Self.settingsTitle)
                 .help("同步到公网和局域网看板。关闭后看板只显示任务，保留布局，不影响 Mac 播放。")
             }
-            Section("布局与样式") {
+            Section {
                 MusicLayoutPicker(model: model)
                 MusicStylePicker(model: model)
                 if model.musicLayout == "standard" && model.musicModernStyleEnabled {
@@ -641,8 +644,10 @@ struct ControlView: View {
                     }))
                     .help("全屏音乐页只亮蓝灯，返回工作看板时仍会弹出待处理的问题。")
                 }
+            } header: {
+                Text("布局与样式").font(Self.settingsTitle)
             }
-            Section("歌词") {
+            Section {
                 Toggle("显示翻译", isOn: Binding(get: { model.musicTranslationEnabled }, set: { enabled in
                     model.setMusicLyrics(translation: enabled, phonetic: model.musicPhoneticEnabled)
                 }))
@@ -651,8 +656,11 @@ struct ControlView: View {
                     model.setMusicLyrics(translation: model.musicTranslationEnabled, phonetic: enabled)
                 }))
                 .help("可与翻译同时显示。使用 Apple Music 时，在“音乐”中打开歌词可加载发音。")
+            } header: {
+                Text("歌词").font(Self.settingsTitle)
             }
         }
+        .font(Self.settingsLabel)
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
         .toggleStyle(.switch)
