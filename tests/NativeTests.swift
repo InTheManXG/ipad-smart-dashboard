@@ -1115,6 +1115,44 @@ import Darwin
         try check(afterKick.authorized(repaired, now: 2077) && !afterKick.authorized(firstWeb, now: 2077), "重新配对只授予新令牌权限")
         try check(try reopened.list(now: 2001 + 31 * 86400).isEmpty, "列表清理过期网页")
         do {
+            let path = root.appendingPathComponent("local-renewal.json")
+            let records = LocalScreens(path: path)
+            let pairing = LocalPairing(secret: "renewal", screens: records)
+            let start: TimeInterval = 3000, lifetime: TimeInterval = 30 * 86400
+            let originalExpiry = start + lifetime
+            let active = pairing.complete(pairing.current(now: start), userAgent: "Safari", now: start).1["token"] as! String
+            let idle = pairing.complete(pairing.current(now: start), userAgent: "Edge", now: start).1["token"] as! String
+            let id = String(active.split(separator: ".")[0])
+            try records.remark(id: id, note: "书房", now: start)
+            try records.setControl(id: id, allowed: true, now: start)
+
+            // 模拟升级前刚访问的旧网页，其签名与磁盘记录仍是最初的固定期限。
+            let lastVisit = originalExpiry - 30
+            var legacy = try records.list(now: lastVisit)
+            let index = legacy.firstIndex { $0["id"] as? String == id }!
+            legacy[index]["seen"] = lastVisit - 1
+            try writeJSON(legacy, path)
+            try check(pairing.authorized(active, userAgent: "Safari", now: lastVisit), "临近旧期限的活跃网页可续期")
+            let saved = LocalScreens(path: path)
+            let next = LocalPairing(secret: "renewal", screens: saved)
+            try check(!next.authorized(idle, now: originalExpiry), "读取列表和同机其他网页续期不延长闲置网页期限")
+            let live = try saved.list(now: originalExpiry)
+            try check(live.count == 1 && live[0]["id"] as? String == id && live[0]["remark"] as? String == "书房" &&
+                      number(live[0]["expires"]) == lastVisit + lifetime, "重启后保留续期时间、设备身份与备注")
+            try check(next.allowsControl(active, now: originalExpiry), "跨过签名原期限后保留控制权限")
+            try check(!LocalPairing(secret: "renewal").authorized(active, now: originalExpiry), "没有有效登记时过期签名不能重建会话")
+            try check(!next.authorized(active + "x", now: originalExpiry), "续期后仍校验原签名")
+
+            // 再次跨过已延长的期限，验证无 UA 的访问也续期，撤销后跨进程立即失效。
+            let secondVisit = lastVisit + lifetime - 120
+            try check(next.authorized(active, now: secondVisit), "无 UA 的网页访问可再次续期")
+            let later = secondVisit + 180
+            try check(pairing.allowsControl(active, now: later), "原令牌可跨多个续期周期")
+            try saved.revoke(id: id, now: later)
+            try check(!pairing.authorized(active, userAgent: "Safari", now: later + 1), "踢下线后续期过的令牌不可再次登记")
+            try check(!next.authorized(active, now: later + lifetime), "清理撤销标记后旧签名仍失效")
+        }
+        do {
             // Apple Music 会在同一首歌内交替上报毫秒时长和更高精度的时长。
             let player = NativeMusic(appleCache: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString),
                 lookupLyrics: { _ in [["time": 0.0, "text": "当前歌词"]] }, lookupArtwork: { _, _ in nil })

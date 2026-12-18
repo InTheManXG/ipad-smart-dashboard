@@ -4,6 +4,8 @@ import Darwin
 
 // 只保存网页标识和展示信息，不保存会话令牌；文件锁协调 GUI 与后台进程。
 final class LocalScreens {
+    static let sessionLifetime: TimeInterval = 30 * 86400
+    private static let touchInterval: TimeInterval = 60
     private let lock = NSLock()
     private let path: URL?
     private var memory = [JSONObject]()
@@ -36,13 +38,20 @@ final class LocalScreens {
     func touch(id: String, expires: TimeInterval, ua: String?, now: TimeInterval) throws -> Bool {
         try access(now: now) { records in
             let agent = ua.map { String($0.prefix(1024)) }
+            let nextExpiry = now + Self.sessionLifetime
             if let index = records.firstIndex(where: { $0["id"] as? String == id }) {
                 guard records[index]["revoked"] as? Bool != true else { return false }
-                if let agent, records[index]["ua"] as? String != agent || now - (number(records[index]["seen"]) ?? 0) >= 60 {
+                // 旧版也会更新 seen，续期必须单独比较到期时间。高频轮询按分钟合并写入。
+                if nextExpiry - (number(records[index]["expires"]) ?? 0) >= Self.touchInterval {
+                    records[index]["expires"] = nextExpiry
+                }
+                if let agent, records[index]["ua"] as? String != agent || now - (number(records[index]["seen"]) ?? 0) >= Self.touchInterval {
                     records[index]["ua"] = agent; records[index]["seen"] = now
                 }
             } else {
-                records.append(["id": id, "remark": "", "ua": agent ?? "", "seen": now, "expires": expires])
+                // 兼容尚未登记的旧令牌。签发期限已过时，必须存在有效的续期记录才能继续使用。
+                guard expires > now else { return false }
+                records.append(["id": id, "remark": "", "ua": agent ?? "", "seen": now, "expires": nextExpiry])
             }
             return true
         }
@@ -132,7 +141,7 @@ final class LocalPairing {
         guard attempts < 10 else { return (429, ["error": "too_many_requests"]) }
         attempts += 1
         guard expires > now, secureEqual(supplied.uppercased(), code) else { return (401, ["error": "invalid_pairing_code"]) }
-        let id = UUID().uuidString.lowercased(), expiry = now + 30 * 86400
+        let id = UUID().uuidString.lowercased(), expiry = now + LocalScreens.sessionLifetime
         do {
             guard try screens.list(now: now).count < 16 else { return (409, ["error": "screen_limit"]) }
             _ = try screens.touch(id: id, expires: expiry, ua: userAgent, now: now)
@@ -145,9 +154,9 @@ final class LocalPairing {
         guard token.utf8.count <= 200 else { return false }
         let parts = token.split(separator: ".", omittingEmptySubsequences: false)
         guard parts.count == 3, UUID(uuidString: String(parts[0])) != nil,
-              let expiry = TimeInterval(parts[1]), expiry.isFinite, expiry > now else { return false }
+              let expiry = TimeInterval(parts[1]), expiry.isFinite else { return false }
         guard secureEqual(String(parts[2]), signature(String(parts[0]) + "." + String(parts[1]))) else { return false }
-        // 每次访问都核对持久化撤销状态；无法读取记录时拒绝访问，不能绕过踢下线。
+        // 令牌中的首次期限参与验签，滚动期限和撤销状态由同一把文件锁保护。
         return (try? screens.touch(id: String(parts[0]), expires: expiry, ua: userAgent, now: now)) ?? false
     }
     func allowsControl(_ token: String, now: TimeInterval = Date().timeIntervalSince1970) -> Bool {

@@ -298,6 +298,67 @@ func TestPairingLegacyDatabaseAndPermissions(t *testing.T) {
 	}
 }
 
+func TestPairingWebInactivityExpiry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := newPairingStore(t)
+		id := registerPairingDevice(t, store)
+		active := pairWeb(t, store, id, "Safari")
+		idle := pairWeb(t, store, id, "Edge")
+		screen := allowPairingControl(t, store, id, active)
+		if _, err := store.Remark(id, Object{"id": screen, "remark": "办公室"}); err != nil {
+			t.Fatal(err)
+		}
+
+		// 模拟旧版刚记录过访问，但配对仍按首次签发时间到期。升级后首次访问就应续期。
+		const lifetime = 30 * 24 * time.Hour
+		time.Sleep(lifetime - time.Minute)
+		if _, err := store.db.Exec("UPDATE screens SET seen=? WHERE secret=?", nowSeconds(), digest(active)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Screens(id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Authenticate(active, "web", "Safari"); err != nil {
+			t.Fatal(err)
+		}
+		expires := nowSeconds() + lifetime.Seconds()
+
+		// 高频轮询不应每秒改写数据库，原到期时间应保持到下一批续期。
+		time.Sleep(time.Second)
+		if _, err := store.Authenticate(active, "web", "Safari"); err != nil {
+			t.Fatal(err)
+		}
+		// Mac 拉取列表和同一 Mac 上另一网页的访问都不能延长闲置端的有效期。
+		time.Sleep(time.Minute - time.Second)
+		_, err := store.Authenticate(idle, "web", "Edge")
+		pairingError(t, err, 401)
+		list, err := store.Screens(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		screens := list["screens"].([]any)
+		if len(screens) != 1 {
+			t.Fatalf("应只保留活跃网页，实际为 %d 个", len(screens))
+		}
+		item := screens[0].(Object)
+		if item["id"] != screen || item["expires"] != expires || item["remark"] != "办公室" || item["controlAllowed"] != true {
+			t.Fatalf("续期后的配对信息错误：%v", item)
+		}
+
+		// 再次跨过旧期限，确认持续访问可以重复续期，且手动踢下线立即生效。
+		time.Sleep(lifetime - 2*time.Minute)
+		if _, err := store.Authenticate(active, "web", "Safari"); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Minute)
+		if _, err := store.Kick(id, Object{"id": screen}); err != nil {
+			t.Fatal(err)
+		}
+		_, err = store.Authenticate(active, "web", "Safari")
+		pairingError(t, err, 401)
+	})
+}
+
 func TestPairingCodeSingleUseAndScreenLimit(t *testing.T) {
 	store := newPairingStore(t)
 	id := registerPairingDevice(t, store)

@@ -21,9 +21,10 @@ import (
 )
 
 const (
-	codeTTL    = 10 * time.Minute
-	sessionTTL = 30 * 24 * time.Hour
-	freshTTL   = 15 * time.Second
+	codeTTL              = 10 * time.Minute
+	sessionTTL           = 30 * 24 * time.Hour
+	sessionTouchInterval = time.Minute
+	freshTTL             = 15 * time.Second
 )
 
 var (
@@ -477,7 +478,7 @@ func (s *Store) screenLocked(db storeQuery, hashed string, ua *string) error {
 			runes = runes[:1024]
 		}
 		agent, now := string(runes), nowSeconds()
-		_, err := db.Exec("UPDATE screens SET ua=?,seen=? WHERE secret=? AND (ua!=? OR seen<?)", agent, now, hashed, agent, now-60)
+		_, err := db.Exec("UPDATE screens SET ua=?,seen=? WHERE secret=? AND (ua!=? OR seen<=?)", agent, now, hashed, agent, now-sessionTouchInterval.Seconds())
 		return err
 	}
 	return nil
@@ -489,10 +490,12 @@ func (s *Store) authenticateLocked(token, role string, ua *string) (string, erro
 		return "", err
 	}
 	var id string
+	var expires float64
+	now := nowSeconds()
 	if role == "device" {
 		err = s.db.QueryRow("SELECT id FROM devices WHERE secret=?", hashed).Scan(&id)
 	} else {
-		err = s.db.QueryRow("SELECT device FROM sessions WHERE secret=? AND expires>?", hashed, nowSeconds()).Scan(&id)
+		err = s.db.QueryRow("SELECT device,expires FROM sessions WHERE secret=? AND expires>?", hashed, now).Scan(&id, &expires)
 	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", fail(401, "unauthorized")
@@ -503,6 +506,14 @@ func (s *Store) authenticateLocked(token, role string, ua *string) (string, erro
 	if role == "web" {
 		if err = s.screenLocked(s.db, hashed, ua); err != nil {
 			return "", err
+		}
+		// 仅访问中的有效网页续期，Mac 查列表不会延长其他网页的权限。
+		// 按原到期时间判断，兼容刚更新过 seen 的旧会话，避免每次轮询都写库。
+		next := now + sessionTTL.Seconds()
+		if next-expires >= sessionTouchInterval.Seconds() {
+			if _, err = s.db.Exec("UPDATE sessions SET expires=? WHERE secret=? AND expires>?", next, hashed, now); err != nil {
+				return "", err
+			}
 		}
 	}
 	return id, nil
