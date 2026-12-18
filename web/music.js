@@ -23,6 +23,114 @@ const musicSourceIcons = new Map([
   ['网易云音乐', './music-note.svg']
 ]);
 
+// iPadOS 18 的 Canvas 2D 不一定支持 filter。只在小尺寸封面上分两次做高斯模糊，
+// 透明边缘按预乘颜色计算，避免旋转后露出矩形黑边。
+function blurArtwork(image, radius) {
+  const {width, height, data} = image;
+  const size = Math.ceil(radius * 3);
+  const weights = Array.from({length:2 * size + 1}, (_, i) => Math.exp(-0.5 * ((i - size) / radius) ** 2));
+  const total = weights.reduce((a, b) => a + b);
+  const pixels = new Float32Array(data);
+  for (let i = 0; i < pixels.length; i += 4) {
+    for (let c = 0; c < 3; c++) pixels[i + c] *= pixels[i + 3] / 255;
+  }
+  function pass(input, output, step, length) {
+    for (let i = 0; i < input.length; i += 4) {
+      const pos = Math.floor(i / step) % length;
+      for (let j = -Math.min(size, pos); j <= Math.min(size, length - pos - 1); j++) {
+        const weight = weights[j + size] / total;
+        for (let c = 0; c < 4; c++) output[i + c] += input[i + j * step + c] * weight;
+      }
+    }
+  }
+  const rows = new Float32Array(data.length);
+  pass(pixels, rows, 4, width);
+  pixels.fill(0);
+  pass(rows, pixels, 4 * width, height);
+  // 沿用原背景的两倍饱和度，写回 Canvas 时恢复独立的透明通道。
+  for (let i = 0; i < pixels.length; i += 4) {
+    const luma = .213 * pixels[i] + .715 * pixels[i+1] + .072 * pixels[i+2];
+    const alpha = pixels[i+3];
+    for (let c = 0; c < 3; c++) data[i+c] = alpha ? (2 * pixels[i+c] - luma) * 255 / alpha : 0;
+    data[i+3] = alpha;
+  }
+}
+
+function makeFullBackdrop(cover, width, height) {
+  // 先按原来四分之一屏的比例裁切，额外降采样并给模糊留足三倍半径。
+  const scale = Math.min(.25, 512 / Math.max(width, height));
+  const w = Math.max(1, Math.round(width * scale / 4)), h = Math.max(1, Math.round(height * scale / 4));
+  const radius = 24 * scale, pad = Math.ceil(radius * 3);
+  const small = document.createElement('canvas');
+  small.width = w + 2 * pad; small.height = h + 2 * pad;
+  const ctx = small.getContext('2d');
+  const zoom = Math.max(w / cover.naturalWidth, h / cover.naturalHeight);
+  const sw = w / zoom, sh = h / zoom;
+  ctx.drawImage(cover, (cover.naturalWidth - sw) / 2, (cover.naturalHeight - sh) / 2, sw, sh, pad, pad, w, h);
+  const image = ctx.getImageData(0, 0, small.width, small.height);
+  blurArtwork(image, radius);
+  ctx.putImageData(image, 0, 0);
+
+  // 连同旋转、暗化和底色一起画进一张不透明位图。播放时只缩放已完成的背景。
+  const canvas = document.createElement('canvas');
+  canvas.className = 'music-full-backdrop';
+  canvas.setAttribute('aria-hidden', 'true');
+  canvas.width = w * 4; canvas.height = h * 4;
+  const output = canvas.getContext('2d', {alpha:false});
+  output.fillStyle = '#191a1e';
+  output.fillRect(0, 0, canvas.width, canvas.height);
+  output.globalAlpha = cover.dataset.fallback === 'true' ? .26 : .47;
+  output.translate(canvas.width / 2, canvas.height / 2);
+  output.rotate(56 * Math.PI / 180);
+  output.scale(5.6, 5.6);
+  output.drawImage(small, -small.width / 2, -small.height / 2);
+  return canvas;
+}
+
+let fullBackdrop = null, fadingBackdrop = null;
+function syncFullBackdrop() {
+  const panel = musicNode('music-panel'), cover = musicNode('music-cover');
+  if (!appleStyle || musicNode('music').hidden || !artworkSource) {
+    fullBackdrop?.canvas.remove();
+    fadingBackdrop?.remove();
+    fullBackdrop = fadingBackdrop = null;
+    return;
+  }
+  if (!cover.complete || !cover.naturalWidth || !cover.naturalHeight) return;
+  const width = panel.clientWidth, height = panel.clientHeight;
+  if (!width || !height || (fullBackdrop?.src === artworkSource && fullBackdrop.width === width && fullBackdrop.height === height)) return;
+  const previous = fullBackdrop?.canvas;
+  fadingBackdrop?.remove();
+  fadingBackdrop = null;
+  let canvas;
+  try {
+    canvas = makeFullBackdrop(cover, width, height);
+  } catch {
+    // 画布内存不足或读取像素失败时保留纯深色底，不能影响播放和歌词。
+    previous?.remove();
+    fullBackdrop = null;
+    return;
+  }
+  musicNode('music-backdrop').after(canvas);
+  fullBackdrop = {canvas, src:artworkSource, width, height};
+  if (!previous) return;
+  if (!previous.animate || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    previous.remove();
+    return;
+  }
+  // 新背景先铺满底层，再淡出旧图。连续切歌最多同时保留两张小位图。
+  fadingBackdrop = previous;
+  const fade = previous.animate([{opacity:1}, {opacity:0}], {duration:320, easing:'ease-out', fill:'forwards'});
+  // WebKit 在页面不可见时可能挂起动画，恢复时也要及时释放上一张背景。
+  const timer = setTimeout(finish, 500);
+  function finish() {
+    clearTimeout(timer);
+    previous.remove();
+    if (fadingBackdrop === previous) fadingBackdrop = null;
+  }
+  fade.onfinish = fade.oncancel = finish;
+}
+
 function applyMusicLayout(visible, layout, enabled, modernEnabled) {
   const mode = ['priority', 'full'].includes(layout) ? layout : 'standard';
   const full = visible && mode === 'full';
@@ -60,7 +168,7 @@ function renderArtwork(snapshot, frame) {
   const ready = showsArtwork && Number.isFinite(frame.position);
   const id = ready && /^[a-f0-9]{64}$/.test(snapshot.trackId) ? snapshot.trackId : '';
   const fallback = showsArtwork ? musicSourceIcons.get(frame.source) || './app-icon.png' : '';
-  if (artworkTrack && id === artworkTrack) return;
+  if (artworkTrack && id === artworkTrack) return syncFullBackdrop();
   // 快照不提供任意图片地址。只接受原生端生成的有界 JPEG，切歌和退出样式都立即清除旧图。
   const data = id && snapshot.artwork;
   const valid = typeof data === 'string' && data.length <= 196608 && /^\/9j\/[A-Za-z0-9+/]+={0,2}$/.test(data);
@@ -68,19 +176,23 @@ function renderArtwork(snapshot, frame) {
   if (src === artworkSource) {
     // 同一张专辑切歌时图片可以相同，已缓存的曲目标识仍需前进。
     if (valid) artworkTrack = id;
-    return;
+    return syncFullBackdrop();
   }
   const cover = musicNode('music-cover'), background = musicNode('music-backdrop');
   function show(source, isCover) {
     artworkTrack = isCover ? id : '';
     artworkSource = source;
     background.dataset.fallback = cover.dataset.fallback = String(!isCover);
-    cover.onerror = isCover ? () => show(fallback, false) : null;
+    cover.onload = syncFullBackdrop;
+    cover.onerror = !source ? null : () => {
+      if (artworkSource === source) show(isCover ? fallback : '', false);
+    };
     for (const image of [cover, background]) {
       image.hidden = !source;
       if (source) image.setAttribute('src', source);
       else image.removeAttribute('src');
     }
+    if (!source || !appleStyle || musicNode('music').hidden) syncFullBackdrop();
   }
   show(src, valid);
 }

@@ -138,6 +138,64 @@ const song = {state:'ready',enabled:true,layout:'full',trackId:'a'.repeat(64),ti
   show(null);
   assert.equal(cover.src,undefined,'取消配对必须移除图片数据');
 }
+// 只有全屏 Apple Music 才把封面合成静态背景。模拟异步图片加载、切歌和旋转。
+{
+  const panel = nodes.get('music-panel'), cover = nodes.get('music-cover'), backdrop = nodes.get('music-backdrop');
+  const canvases = new Set(), fades = [];
+  const create = context.document.createElement, match = context.window.matchMedia;
+  const styled = {...song, appleStyleEnabled:true, artwork:'/9j/AA=='};
+  const show = snapshot => {
+    context.sample = snapshot;
+    vm.runInContext('musicSnapshot = sample; renderMusic()',context);
+  };
+  Object.assign(panel,{clientWidth:1080,clientHeight:810});
+  Object.assign(cover,{complete:false,naturalWidth:640,naturalHeight:640});
+  backdrop.after = layer => canvases.add(layer);
+  context.window.matchMedia = () => ({matches:false});
+  context.document.createElement = name => name === 'canvas' ? {
+    ...node(),remove(){canvases.delete(this);},animate(){const fade={}; fades.push(fade); return fade;},
+    getContext(){return {drawImage(){},getImageData(x,y,width,height){return {width,height,data:new Uint8ClampedArray(width*height*4)};},
+      putImageData(){},fillRect(){},translate(){},rotate(){},scale(){}};}
+  } : create(name);
+  show(styled);
+  assert.equal(canvases.size,0,'封面未就绪不能画进背景');
+  cover.complete = true; cover.onload();
+  const [first] = canvases;
+  assert.deepEqual([first.width,first.height],[272,204]);
+  show({...styled,position:5,artwork:undefined});
+  show({...styled,trackId:'b'.repeat(64)});
+  assert.deepEqual([...canvases],[first],'进度更新、心跳和同专辑切歌复用已有背景');
+  cover.complete = false;
+  show({...styled,trackId:'c'.repeat(64),artwork:'/9j/AQ=='});
+  assert.deepEqual([...canvases],[first],'新封面加载前保留已渲染的背景');
+  cover.complete = true; cover.onload();
+  assert.equal(canvases.size,2,'换图时先画新背景再淡出原背景');
+  Object.assign(panel,{clientWidth:810,clientHeight:1080});
+  windowEvents.get('resize')();
+  assert.equal(canvases.size,2,'连续更换背景时最多保留两层');
+  fades[0].onfinish();
+  assert.equal(canvases.size,2,'过期动画不能清除当前过渡');
+  fades[1].onfinish();
+  assert.deepEqual([...canvases].map(c=>[c.width,c.height]),[[204,272]]);
+  show({...styled,layout:'priority'});
+  cover.onload();
+  assert.equal(canvases.size,0,'离开全屏后迟到的加载事件不应影响音乐优先');
+  show(styled);
+  assert.equal(canvases.size,1,'同一封面重新进入全屏时生成背景');
+  show(null);
+  assert.equal(canvases.size,0,'配对取消时清理封面和背景');
+  context.document.createElement = create;
+  context.window.matchMedia = match;
+  delete backdrop.after;
+  delete cover.complete;
+  // 单像素红色脉冲应向两轴均匀扩散，透明边缘保留原色，不得出现黑边。
+  const data = new Uint8ClampedArray(9*9*4);
+  data[40*4] = data[40*4+3] = 255;
+  context.blurArtwork({data,width:9,height:9},1);
+  assert.equal(data[41*4],255);
+  assert.ok(data[40*4+3]>data[41*4+3] && data[41*4+3]>0);
+  assert.equal(data[41*4+3],data[49*4+3]);
+}
 // 用不同的行高模拟原文、双语和换行歌词，核对换句时的起点、次序和中断行为。
 {
   const track = nodes.get('lyric-track'), motions = [];

@@ -363,12 +363,17 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
   grid-template-columns:repeat(5,calc(var(--cover) / 5)) calc(26.3vw - var(--cover) / 2) minmax(0,1fr);
   grid-template-rows:minmax(0,1.08fr) var(--cover) var(--meta) var(--timeline) var(--controls) minmax(44px,.92fr)
 }
-/* 先在小尺寸上虚化再放大，同一张封面只需一次解码，避免大屏全分辨率模糊。 */
-.apple-style #music-backdrop{
+/* 全屏只铺预先合成的静态画布，避免 iPad 分块绘制旋转、放大的滤镜背景。 */
+.music-page.apple-style #music-backdrop{display:none}
+.music-page.apple-style .music-full-backdrop{
+  position:absolute;inset:0;z-index:-1;width:100%;height:100%;pointer-events:none
+}
+/* 音乐优先保留原卡片的虚化和背景开关。 */
+.music-priority.apple-style #music-backdrop{
   position:absolute;z-index:-1;left:37.5%;top:37.5%;width:25%;height:25%;object-fit:cover;
   transform:scale(5.6) rotate(56deg);filter:blur(24px) saturate(2);opacity:.47;pointer-events:none
 }
-.apple-style #music-backdrop[data-fallback="true"]{opacity:.26}
+.music-priority.apple-style #music-backdrop[data-fallback="true"]{opacity:.26}
 .apple-style #music-cover{
   grid-column:1/6;grid-row:2;display:block;width:var(--cover);height:var(--cover);object-fit:cover;
   border-radius:2.5%;box-shadow:0 12px 48px #0004,0 2px 6px #0001
